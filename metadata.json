@@ -1,0 +1,6 @@
+{
+  "name": "SHREEJI DISPATCH MANAGER",
+  "description": "Enterprise radiopharmaceutical dispatch management system for Shreeji Imaging & Diagnostics Centre Pvt. Ltd. connected to Google Sheets and Google Drive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

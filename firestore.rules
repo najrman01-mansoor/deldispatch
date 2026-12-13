@@ -1,0 +1,327 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'najaruddinmansoor785@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidDispatch(data) {
+      return data.keys().hasAll([
+        'dispatchId',
+        'orgId',
+        'dispatchDate',
+        'driverName',
+        'vehicleNumber',
+        'routeName',
+        'productName',
+        'transportMode',
+        'totalClients',
+        'consignmentImageId',
+        'consignmentImageUrl',
+        'status',
+        'createdByUid',
+        'createdByName',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'dispatchId',
+        'orgId',
+        'dispatchDate',
+        'driverName',
+        'vehicleNumber',
+        'routeName',
+        'productName',
+        'transportMode',
+        'totalClients',
+        'consignmentImageId',
+        'consignmentImageUrl',
+        'status',
+        'createdByUid',
+        'createdByName',
+        'createdAt',
+        'updatedAt',
+        'updatedByName',
+        'auditLog'
+      ]) &&
+      data.dispatchId is string && data.dispatchId.size() >= 12 && data.dispatchId.size() <= 32 &&
+      data.dispatchId.matches('^SHJ-[0-9]{8}-[0-9]{3}$') &&
+      data.orgId == 'SHREEJI' &&
+      data.dispatchDate is string && data.dispatchDate.size() == 10 &&
+      data.dispatchDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.driverName is string && data.driverName.size() >= 1 && data.driverName.size() <= 160 &&
+      data.vehicleNumber is string && data.vehicleNumber.size() >= 1 && data.vehicleNumber.size() <= 64 &&
+      data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 200 &&
+      data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120 &&
+      data.transportMode in ['By Road', 'By Air'] &&
+      data.totalClients is int && data.totalClients >= 1 && data.totalClients <= 200 &&
+      data.consignmentImageId is string && data.consignmentImageId.size() <= 128 &&
+      data.consignmentImageUrl is string && data.consignmentImageUrl.size() <= 512 &&
+      data.status in ['Dispatched', 'In Transit', 'Delivered', 'Cancelled'] &&
+      data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+      data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
+      data.createdAt is timestamp &&
+      (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+      isOptString(data, 'updatedByName', 120) &&
+      isOptString(data, 'auditLog', 4000);
+    }
+
+    function isValidDispatchClient(data) {
+      return data.keys().hasAll([
+        'clientEntryId',
+        'dispatchId',
+        'orgId',
+        'clientName',
+        'orderQuantity',
+        'unit',
+        'calibrationTime',
+        'boxNumber',
+        'containerBulletsNumber',
+        'createdByUid',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'clientEntryId',
+        'dispatchId',
+        'orgId',
+        'clientName',
+        'orderQuantity',
+        'unit',
+        'calibrationTime',
+        'boxNumber',
+        'containerBulletsNumber',
+        'createdByUid',
+        'createdAt'
+      ]) &&
+      data.clientEntryId is string && data.clientEntryId.size() >= 1 && data.clientEntryId.size() <= 64 &&
+      data.clientEntryId.matches('^[a-zA-Z0-9_\\-]+$') &&
+      data.dispatchId is string && data.dispatchId.size() >= 12 && data.dispatchId.size() <= 32 &&
+      data.dispatchId.matches('^SHJ-[0-9]{8}-[0-9]{3}$') &&
+      data.orgId == 'SHREEJI' &&
+      data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 200 &&
+      (data.orderQuantity is int || data.orderQuantity is float) && data.orderQuantity > 0 &&
+      data.unit in ['mCi', 'Dose'] &&
+      data.calibrationTime is string && data.calibrationTime.size() == 5 &&
+      data.calibrationTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') &&
+      data.boxNumber is string && data.boxNumber.size() >= 1 && data.boxNumber.size() <= 80 &&
+      data.containerBulletsNumber is string && data.containerBulletsNumber.size() >= 1 && data.containerBulletsNumber.size() <= 80 &&
+      data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+      data.createdAt is timestamp;
+    }
+
+    function isValidMasterItem(data) {
+      return data.keys().hasAll(['orgId', 'listType', 'primaryValue']) &&
+      data.keys().hasOnly([
+        'orgId',
+        'listType',
+        'primaryValue',
+        'secondaryValue',
+        'tertiaryValue',
+        'driverValue'
+      ]) &&
+      data.orgId == 'SHREEJI' &&
+      data.listType in ['clients', 'vehicles', 'routes', 'drivers'] &&
+      data.primaryValue is string && data.primaryValue.size() >= 1 && data.primaryValue.size() <= 200 &&
+      isOptString(data, 'secondaryValue', 200) &&
+      isOptString(data, 'tertiaryValue', 200) &&
+      isOptString(data, 'driverValue', 160);
+    }
+
+    function isValidWorkspaceConfig(data) {
+      return data.keys().hasAll(['orgId', 'n8nWebhookEnabled', 'n8nWebhookUrl']) &&
+      data.keys().hasOnly([
+        'orgId',
+        'clientSpreadsheetId',
+        'clientSheetName',
+        'clientPrimaryColumn',
+        'clientSecondaryColumn',
+        'clientTertiaryColumn',
+        'vehicleSpreadsheetId',
+        'vehicleSheetName',
+        'vehiclePrimaryColumn',
+        'vehicleDriverColumn',
+        'vehicleSecondaryColumn',
+        'routeSpreadsheetId',
+        'routeSheetName',
+        'routePrimaryColumn',
+        'routeSecondaryColumn',
+        'routeTertiaryColumn',
+        'useVehicleDriverColumn',
+        'driverSpreadsheetId',
+        'driverSheetName',
+        'driverPrimaryColumn',
+        'dispatchSpreadsheetId',
+        'dispatchMasterSheetName',
+        'dispatchClientsSheetName',
+        'driveFolderId',
+        'n8nWebhookEnabled',
+        'n8nWebhookUrl'
+      ]) &&
+      data.orgId == 'SHREEJI' &&
+      data.n8nWebhookEnabled is bool &&
+      data.n8nWebhookUrl is string && data.n8nWebhookUrl.size() <= 512 &&
+      (!('useVehicleDriverColumn' in data) || data.useVehicleDriverColumn is bool) &&
+      isOptString(data, 'clientSpreadsheetId', 128) &&
+      isOptString(data, 'clientSheetName', 120) &&
+      isOptString(data, 'clientPrimaryColumn', 120) &&
+      isOptString(data, 'clientSecondaryColumn', 120) &&
+      isOptString(data, 'clientTertiaryColumn', 120) &&
+      isOptString(data, 'vehicleSpreadsheetId', 128) &&
+      isOptString(data, 'vehicleSheetName', 120) &&
+      isOptString(data, 'vehiclePrimaryColumn', 120) &&
+      isOptString(data, 'vehicleDriverColumn', 120) &&
+      isOptString(data, 'vehicleSecondaryColumn', 120) &&
+      isOptString(data, 'routeSpreadsheetId', 128) &&
+      isOptString(data, 'routeSheetName', 120) &&
+      isOptString(data, 'routePrimaryColumn', 120) &&
+      isOptString(data, 'routeSecondaryColumn', 120) &&
+      isOptString(data, 'routeTertiaryColumn', 120) &&
+      isOptString(data, 'driverSpreadsheetId', 128) &&
+      isOptString(data, 'driverSheetName', 120) &&
+      isOptString(data, 'driverPrimaryColumn', 120) &&
+      isOptString(data, 'dispatchSpreadsheetId', 128) &&
+      isOptString(data, 'dispatchMasterSheetName', 120) &&
+      isOptString(data, 'dispatchClientsSheetName', 120) &&
+      isOptString(data, 'driveFolderId', 128);
+    }
+
+    match /test/connection {
+      allow get: if isVerifiedUser();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && (request.auth.uid == adminUid || isAdmin());
+      allow write: if false;
+    }
+
+    match /workspace_config/{configId} {
+      allow get: if isVerifiedUser() && isValidId(configId);
+      allow create, update: if isAdmin() && isValidId(configId) && isValidWorkspaceConfig(incoming());
+      allow delete: if isAdmin() && isValidId(configId);
+    }
+
+    match /master_lists/{listId} {
+      allow get: if isVerifiedUser() && listId in ['clients', 'vehicles', 'routes', 'drivers'];
+      allow create, update, delete: if isAdmin() && listId in ['clients', 'vehicles', 'routes', 'drivers'];
+
+      match /items/{itemId} {
+        allow get: if isVerifiedUser() && isValidId(itemId);
+        allow list: if isVerifiedUser() && resource.data.orgId == 'SHREEJI';
+        allow create, update: if isAdmin() && isValidId(itemId) && isValidMasterItem(incoming()) && incoming().listType == listId;
+        allow delete: if isAdmin() && isValidId(itemId);
+      }
+    }
+
+    match /dispatches/{dispatchId} {
+      allow get: if isVerifiedUser() && isValidId(dispatchId) && (isAdmin() || existing().orgId == 'SHREEJI');
+      allow list: if isVerifiedUser() && resource.data.orgId == 'SHREEJI';
+      allow create: if isVerifiedUser() &&
+        isValidId(dispatchId) &&
+        isValidDispatch(incoming()) &&
+        incoming().dispatchId == dispatchId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(dispatchId) &&
+        isValidDispatch(incoming()) &&
+        incoming().dispatchId == existing().dispatchId &&
+        incoming().orgId == existing().orgId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().createdByUid == request.auth.uid &&
+            existing().status != 'Cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'driverName',
+              'vehicleNumber',
+              'routeName',
+              'transportMode',
+              'status',
+              'updatedAt',
+              'updatedByName',
+              'auditLog'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(dispatchId);
+
+      match /clients/{clientEntryId} {
+        allow get: if isVerifiedUser() && isValidId(dispatchId) && isValidId(clientEntryId) &&
+          (isAdmin() || get(/databases/$(database)/documents/dispatches/$(dispatchId)).data.orgId == 'SHREEJI');
+        allow list: if isVerifiedUser() && isValidId(dispatchId) && resource.data.orgId == 'SHREEJI';
+        allow create: if isVerifiedUser() &&
+          isValidId(dispatchId) &&
+          isValidId(clientEntryId) &&
+          isValidDispatchClient(incoming()) &&
+          incoming().clientEntryId == clientEntryId &&
+          incoming().dispatchId == dispatchId &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/dispatches/$(dispatchId));
+
+        allow update: if isVerifiedUser() &&
+          isValidId(dispatchId) &&
+          isValidId(clientEntryId) &&
+          isValidDispatchClient(incoming()) &&
+          incoming().clientEntryId == existing().clientEntryId &&
+          incoming().dispatchId == existing().dispatchId &&
+          incoming().orgId == existing().orgId &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            isAdmin() ||
+            (
+              get(/databases/$(database)/documents/dispatches/$(dispatchId)).data.createdByUid == request.auth.uid &&
+              get(/databases/$(database)/documents/dispatches/$(dispatchId)).data.status != 'Cancelled' &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'orderQuantity',
+                'unit',
+                'calibrationTime',
+                'boxNumber',
+                'containerBulletsNumber'
+              ])
+            )
+          );
+
+        allow delete: if isAdmin() && isValidId(dispatchId) && isValidId(clientEntryId);
+      }
+    }
+  }
+}

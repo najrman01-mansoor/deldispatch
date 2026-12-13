@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "Dispatch": {
+      "title": "Dispatch",
+      "description": "Common dispatch record representing one route or vehicle trip.",
+      "type": "object",
+      "properties": {
+        "dispatchId": {
+          "type": "string",
+          "pattern": "^SHJ-[0-9]{8}-[0-9]{3}$",
+          "maxLength": 32
+        },
+        "orgId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "dispatchDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "maxLength": 16
+        },
+        "driverName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "vehicleNumber": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "routeName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "productName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "transportMode": {
+          "type": "string",
+          "enum": ["By Road", "By Air"]
+        },
+        "totalClients": {
+          "type": "integer"
+        },
+        "consignmentImageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "consignmentImageUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "status": {
+          "type": "string",
+          "enum": ["Dispatched", "In Transit", "Delivered", "Cancelled"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "auditLog": {
+          "type": "string",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "dispatchId",
+        "orgId",
+        "dispatchDate",
+        "driverName",
+        "vehicleNumber",
+        "routeName",
+        "productName",
+        "transportMode",
+        "totalClients",
+        "consignmentImageId",
+        "consignmentImageUrl",
+        "status",
+        "createdByUid",
+        "createdByName",
+        "createdAt"
+      ]
+    },
+    "DispatchClient": {
+      "title": "DispatchClient",
+      "description": "Individual client order entry under a parent dispatch.",
+      "type": "object",
+      "properties": {
+        "clientEntryId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]+$",
+          "maxLength": 64
+        },
+        "dispatchId": {
+          "type": "string",
+          "pattern": "^SHJ-[0-9]{8}-[0-9]{3}$",
+          "maxLength": 32
+        },
+        "orgId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "clientName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "orderQuantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "enum": ["mCi", "Dose"]
+        },
+        "calibrationTime": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "maxLength": 8
+        },
+        "boxNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "containerBulletsNumber": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "clientEntryId",
+        "dispatchId",
+        "orgId",
+        "clientName",
+        "orderQuantity",
+        "unit",
+        "calibrationTime",
+        "boxNumber",
+        "containerBulletsNumber",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "MasterItem": {
+      "title": "MasterItem",
+      "description": "Read-only master list item synced from Google Sheets.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "listType": {
+          "type": "string",
+          "enum": ["clients", "vehicles", "routes", "drivers"]
+        },
+        "primaryValue": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "secondaryValue": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "tertiaryValue": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "driverValue": {
+          "type": "string",
+          "maxLength": 160
+        }
+      },
+      "required": ["orgId", "listType", "primaryValue"]
+    },
+    "WorkspaceConfig": {
+      "title": "WorkspaceConfig",
+      "description": "Centralized Google Sheets, Drive folder, and n8n webhook configuration.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "clientSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "clientSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientPrimaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientSecondaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clientTertiaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehicleSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "vehicleSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehiclePrimaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehicleDriverColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "vehicleSecondaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "routeSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "routeSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "routePrimaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "routeSecondaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "routeTertiaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "useVehicleDriverColumn": {
+          "type": "boolean"
+        },
+        "driverSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "driverSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "driverPrimaryColumn": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dispatchSpreadsheetId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "dispatchMasterSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "dispatchClientsSheetName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "n8nWebhookEnabled": {
+          "type": "boolean"
+        },
+        "n8nWebhookUrl": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": ["orgId", "n8nWebhookEnabled", "n8nWebhookUrl"]
+    }
+  },
+  "firestore": {
+    "/dispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/Dispatch" },
+      "description": "Shared company dispatch records created by verified staff."
+    },
+    "/dispatches/{dispatchId}/clients/{clientEntryId}": {
+      "schema": { "$ref": "#/entities/DispatchClient" },
+      "description": "Client order line items belonging to a parent dispatch."
+    },
+    "/master_lists/{listId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/MasterItem" },
+      "description": "Read-only master data records synced by admin."
+    },
+    "/workspace_config/{configId}": {
+      "schema": { "$ref": "#/entities/WorkspaceConfig" },
+      "description": "Central workspace settings managed by admin and read by staff."
+    }
+  }
+}
