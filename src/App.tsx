@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Building2,
   ClipboardList,
   History,
@@ -10,7 +11,7 @@ import {
   Menu,
   PlusCircle,
   RefreshCw,
-  ShieldCheck,
+  Settings,
   Truck,
   X,
 } from 'lucide-react';
@@ -22,17 +23,23 @@ import {
 } from './types/dispatch';
 import {
   clearAccessToken,
-  googleSignIn,
+  connectWorkspaceGoogleSignIn,
   initAuth,
   logout,
+  retryAnonymousSession,
+  switchSheetsGoogleAccount,
 } from './services/googleAuth';
+import { getCustomFirebaseConfig } from './services/firebaseConfigManager';
 import {
   isDispatchStorageReady,
   isMasterConfigReady,
+  loadOperatorName,
   loadWorkspaceConfig,
+  saveOperatorName,
   saveWorkspaceConfig,
 } from './services/configStorage';
 import {
+  appendExistingDispatchToSheets,
   fetchAllDispatches,
   GoogleApiError,
   loadAllMasterData,
@@ -76,14 +83,34 @@ const NAV_ITEMS: Array<{
   { id: 'routes', label: 'Route Master', icon: MapPin },
 ];
 
+function checkAdminUrlRequested(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return (
+    window.location.hash === '#admin' ||
+    window.location.pathname === '/admin' ||
+    window.location.pathname === '/admin/' ||
+    params.get('admin') === '1' ||
+    params.get('admin') === 'true'
+  );
+}
+
 export default function App() {
-  const [needsAuth, setNeedsAuth] = useState(true);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [isLoggingIn, setIsLoggingIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [dbAuthWarning, setDbAuthWarning] = useState<string | null>(null);
+  const [isConnectingAdmin, setIsConnectingAdmin] = useState(false);
 
-  const [activePage, setActivePage] = useState<AppPage>('dashboard');
+  const [operatorName, setOperatorName] = useState<string>(() =>
+    loadOperatorName()
+  );
+
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() =>
+    checkAdminUrlRequested()
+  );
+  const [activePage, setActivePage] = useState<AppPage>(() =>
+    checkAdminUrlRequested() ? 'admin-setup' : 'dashboard'
+  );
   const [selectedDispatchId, setSelectedDispatchId] = useState<string | null>(
     null
   );
@@ -106,46 +133,79 @@ export default function App() {
     [config]
   );
 
-  // Never expose personal email address in UI or stored operator label
-  const operatorLabel = useMemo(() => {
-    const name = user?.displayName?.trim();
-    if (name && !name.includes('@')) return name;
-    return 'Shreeji Dispatch Operator';
-  }, [user]);
+  const effectiveOperatorLabel = useMemo(() => {
+    const clean = operatorName.trim();
+    if (clean && !clean.includes('@')) return clean;
+    const displayName = user?.displayName?.trim();
+    if (displayName && !displayName.includes('@')) return displayName;
+    return 'Shreeji Staff';
+  }, [operatorName, user]);
+
+  const hasCustomFirebase = useMemo(() => Boolean(getCustomFirebaseConfig()), []);
 
   const isOwnerAdmin = useMemo(
-    () => user?.email?.toLowerCase() === OWNER_ADMIN_EMAIL,
-    [user]
+    () =>
+      Boolean(
+        user &&
+          !user.isAnonymous &&
+          user.emailVerified &&
+          (hasCustomFirebase || user.email?.toLowerCase() === OWNER_ADMIN_EMAIL)
+      ),
+    [user, hasCustomFirebase]
   );
+
+  const isNonAdminSignedIn = Boolean(
+    user && !user.isAnonymous && !isOwnerAdmin
+  );
+
+  // Settings & destructive controls are visible ONLY when opened via Admin link AND signed in as Admin
+  const isAdminSession = isAdminRoute && isOwnerAdmin;
+
+  const visibleNavItems = useMemo(() => {
+    if (!isAdminSession) return NAV_ITEMS;
+    return [
+      ...NAV_ITEMS,
+      { id: 'admin-setup' as const, label: 'Settings', icon: Settings },
+    ];
+  }, [isAdminSession]);
+
+  const handleOperatorNameChange = (val: string) => {
+    setOperatorName(val);
+    saveOperatorName(val);
+  };
 
   // Verify Firestore connectivity on startup
   useEffect(() => {
     testFirestoreConnection();
   }, []);
 
-  // Hidden owner-only hash route (#admin) — never exposed in staff UI
+  // Hidden owner-only admin URL detection (?admin=1, /admin, or #admin)
   useEffect(() => {
-    const syncHash = () => {
-      if (window.location.hash === '#admin' && isOwnerAdmin) {
+    const syncAdminUrl = () => {
+      if (checkAdminUrlRequested()) {
+        setIsAdminRoute(true);
         setActivePage('admin-setup');
       }
     };
-    syncHash();
-    window.addEventListener('hashchange', syncHash);
-    return () => window.removeEventListener('hashchange', syncHash);
-  }, [isOwnerAdmin]);
+    syncAdminUrl();
+    window.addEventListener('hashchange', syncAdminUrl);
+    window.addEventListener('popstate', syncAdminUrl);
+    return () => {
+      window.removeEventListener('hashchange', syncAdminUrl);
+      window.removeEventListener('popstate', syncAdminUrl);
+    };
+  }, []);
 
+  // Silent staff session initialization — no login screen required
   useEffect(() => {
     const unsubscribe = initAuth(
       (signedInUser, accessToken) => {
         setUser(signedInUser);
         setToken(accessToken);
-        setNeedsAuth(false);
+        setDbAuthWarning(null);
       },
-      (signedInUser) => {
-        setUser(signedInUser);
-        setToken(null);
-        setNeedsAuth(true);
+      (warningMessage) => {
+        setDbAuthWarning(warningMessage);
       }
     );
     return () => unsubscribe();
@@ -155,8 +215,9 @@ export default function App() {
     if (err instanceof GoogleApiError && err.status === 401) {
       clearAccessToken();
       setToken(null);
-      setNeedsAuth(true);
-      setAuthError('Your Google session expired. Please sign in again.');
+      setGlobalError(
+        'Google Sheets session expired. Reconnect in Admin setup if syncing spreadsheets.'
+      );
       return;
     }
     setGlobalError(err instanceof Error ? err.message : fallbackMessage);
@@ -174,7 +235,7 @@ export default function App() {
       setIsRefreshingMaster(true);
       setGlobalError(null);
       try {
-        // If Google Sheets master config is mapped and user can access Sheets, load & optionally sync Sheets -> Firestore
+        // Optional Google Sheets -> Firestore sync when owner Workspace token is connected
         if (activeToken && isMasterConfigReady(activeConfig)) {
           try {
             const bundle = await loadAllMasterData(activeToken, activeConfig);
@@ -192,7 +253,6 @@ export default function App() {
             if (sheetErr instanceof GoogleApiError && sheetErr.status === 401) {
               throw sheetErr;
             }
-            // Fall through to shared Firestore master lists for staff phones
           }
         }
 
@@ -222,17 +282,38 @@ export default function App() {
       setIsLoadingDispatches(true);
       setGlobalError(null);
       try {
-        // 1. Primary load from defined Firestore database
         const firestoreList = await fetchDispatchesFromFirestore();
         const mergedMap = new Map<string, DispatchWithClients>();
         for (const item of firestoreList) {
           mergedMap.set(item.master.dispatchId, item);
         }
 
-        // 2. Optional merge from Google Sheets if configured & accessible
         if (activeToken && isDispatchStorageReady(activeConfig)) {
           try {
-            const sheetList = await fetchAllDispatches(activeToken, activeConfig);
+            let sheetList = await fetchAllDispatches(activeToken, activeConfig);
+            const sheetIds = new Set(sheetList.map((s) => s.master.dispatchId));
+            if (isOwnerAdmin) {
+              const missingInSheets = firestoreList.filter(
+                (f) => !sheetIds.has(f.master.dispatchId)
+              );
+              if (missingInSheets.length > 0) {
+                for (const missingItem of missingInSheets) {
+                  try {
+                    await appendExistingDispatchToSheets(
+                      activeToken,
+                      activeConfig,
+                      missingItem
+                    );
+                  } catch (syncErr) {
+                    console.warn(
+                      `Failed to sync ${missingItem.master.dispatchId} to Google Sheets:`,
+                      syncErr
+                    );
+                  }
+                }
+                sheetList = await fetchAllDispatches(activeToken, activeConfig);
+              }
+            }
             for (const sItem of sheetList) {
               const existing = mergedMap.get(sItem.master.dispatchId);
               if (existing) {
@@ -251,7 +332,6 @@ export default function App() {
             if (sheetErr instanceof GoogleApiError && sheetErr.status === 401) {
               throw sheetErr;
             }
-            // Staff phone may not have access to owner's sheet — Firestore remains primary
           }
         }
 
@@ -272,9 +352,9 @@ export default function App() {
     [token, config, handleApiError]
   );
 
-  // Hydrate shared Firestore config, master lists, and dispatches upon login
+  // Hydrate shared Firestore config, master lists, and dispatches when Firebase session is ready
   useEffect(() => {
-    if (!token || !user) return;
+    if (!user) return;
     let active = true;
 
     (async () => {
@@ -299,18 +379,18 @@ export default function App() {
       const fsMaster = await loadMasterListsFromFirestore().catch(() => null);
       if (fsMaster && active) {
         setMasterData(fsMaster);
-      } else if (isMasterConfigReady(effectiveConfig)) {
+      } else if (token && isMasterConfigReady(effectiveConfig)) {
         await refreshMasterData(token, effectiveConfig, true);
       }
 
       if (!active) return;
-      await refreshDispatches(token, effectiveConfig);
+      await refreshDispatches(token || undefined, effectiveConfig);
     })();
 
     return () => {
       active = false;
     };
-  }, [token, user]);
+  }, [user, token]);
 
   useEffect(() => {
     if (!globalToast) return;
@@ -318,35 +398,65 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [globalToast]);
 
-  const handleLogin = async () => {
-    setIsLoggingIn(true);
-    setAuthError(null);
+  const handleRetryDatabaseConnection = async () => {
+    setDbAuthWarning(null);
     try {
-      const res = await googleSignIn();
-      if (res) {
-        setUser(res.user);
-        setToken(res.accessToken);
-        setNeedsAuth(false);
+      const u = await retryAnonymousSession();
+      if (u) {
+        setUser(u);
+        setGlobalToast('Connected to Shreeji central database.');
       }
     } catch (err) {
-      setAuthError(
+      setDbAuthWarning(
         err instanceof Error
           ? err.message
-          : 'Google sign-in was cancelled or failed.'
+          : 'Unable to start database session.'
       );
-    } finally {
-      setIsLoggingIn(false);
     }
   };
 
-  const handleLogout = async () => {
-    await logout();
-    setToken(null);
-    setUser(null);
-    setNeedsAuth(true);
-    setMasterData(EMPTY_MASTER_DATA);
-    setDispatches([]);
-    setActivePage('dashboard');
+  const handleConnectWorkspace = async () => {
+    setIsConnectingAdmin(true);
+    setGlobalError(null);
+    try {
+      const res = await connectWorkspaceGoogleSignIn();
+      setUser(res.user);
+      setToken(res.accessToken);
+      setDbAuthWarning(null);
+      if (
+        hasCustomFirebase ||
+        res.user.email?.toLowerCase() === OWNER_ADMIN_EMAIL
+      ) {
+        setGlobalToast('Admin session & Google Sheets access connected.');
+      } else {
+        setGlobalError(
+          'This Google account is not authorized as administrator. Sign in with the Shreeji administrator account.'
+        );
+      }
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to sign in to Admin.'
+      );
+    } finally {
+      setIsConnectingAdmin(false);
+    }
+  };
+
+  const handleSwitchSheetsAccount = async () => {
+    setGlobalError(null);
+    try {
+      const nextToken = await switchSheetsGoogleAccount();
+      setToken(nextToken);
+      setGlobalToast('Google Sheets & Drive account switched successfully.');
+    } catch (err) {
+      setGlobalError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to switch Google Sheets & Drive account.'
+      );
+    }
   };
 
   const handleSaveConfig = async (nextConfig: SheetsWorkspaceConfig) => {
@@ -372,66 +482,27 @@ export default function App() {
     [dispatches, selectedDispatchId]
   );
 
+  const handleExitAdminMode = async () => {
+    await logout();
+    setToken(null);
+    setUser(null);
+    setIsAdminRoute(false);
+    setActivePage('dashboard');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', '/');
+    }
+    try {
+      await retryAnonymousSession();
+    } catch {
+      // handled by initAuth listener if needed
+    }
+  };
+
   const pageTitle = useMemo(() => {
     if (activePage === 'detail') return 'Dispatch Detail';
-    if (activePage === 'admin-setup') return 'Workspace Administration';
+    if (activePage === 'admin-setup') return 'Admin Settings';
     return NAV_ITEMS.find((n) => n.id === activePage)?.label || 'Dashboard';
   }, [activePage]);
-
-  if (needsAuth || !token) {
-    return (
-      <div className="min-h-screen bg-white flex flex-col justify-center items-center p-4">
-        <div className="w-full max-w-md bg-white border border-red-200 rounded-2xl p-8 shadow-sm">
-          <div className="flex items-center gap-3 pb-5 border-b border-red-100">
-            <div className="w-11 h-11 rounded-xl bg-red-800 text-white flex items-center justify-center font-display font-bold text-lg shrink-0">
-              S
-            </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-900">
-                <span className="text-red-800">SHREEJI</span> DISPATCH MANAGER
-              </h1>
-              <p className="text-xs text-slate-500">
-                Shreeji Imaging & Diagnostics Centre Pvt. Ltd.
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-6 space-y-4">
-            <h2 className="text-lg font-semibold text-slate-900">
-              Staff Sign In
-            </h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Sign in with Google to record daily dispatches, upload the
-              consignment photo, and sync orders directly to the Shreeji
-              database.
-            </p>
-
-            {authError && (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900">
-                {authError}
-              </div>
-            )}
-
-            <div className="pt-2">
-              <GoogleSignInButton
-                onClick={handleLogin}
-                disabled={isLoggingIn}
-                label={isLoggingIn ? 'Signing in...' : 'Sign in with Google'}
-              />
-            </div>
-
-            <div className="pt-4 border-t border-slate-100 flex items-center gap-2 text-xs text-slate-500">
-              <ShieldCheck className="w-4 h-4 text-red-800 shrink-0" />
-              <span>
-                Ready for mobile and desktop staff operations with central
-                database storage.
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -454,7 +525,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive =
               activePage === item.id ||
@@ -477,21 +548,34 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200 text-xs text-slate-600 space-y-3">
-          <div className="truncate">
-            <div className="text-[11px] text-slate-400">Active Session</div>
-            <div className="font-semibold text-slate-800 truncate">
-              {operatorLabel}
-            </div>
+        <div className="p-4 border-t border-slate-200 text-xs text-slate-600 space-y-2.5">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="sidebar-staff-name"
+              className="block text-[11px] font-medium text-slate-500"
+            >
+              Staff Name (Optional)
+            </label>
+            <input
+              id="sidebar-staff-name"
+              type="text"
+              value={operatorName}
+              onChange={(e) => handleOperatorNameChange(e.target.value)}
+              placeholder="Shreeji Staff"
+              maxLength={60}
+              className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-red-800"
+            />
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
+          {isAdminSession && (
+            <button
+              type="button"
+              onClick={handleExitAdminMode}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Exit Admin Mode
+            </button>
+          )}
         </div>
       </aside>
 
@@ -522,7 +606,7 @@ export default function App() {
               </button>
             </div>
             <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activePage === item.id;
                 return (
@@ -545,15 +629,37 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Sign Out
-              </button>
+            <div className="p-4 border-t border-slate-200 space-y-2.5">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="mobile-staff-name"
+                  className="block text-[11px] font-medium text-slate-500"
+                >
+                  Staff Name (Optional)
+                </label>
+                <input
+                  id="mobile-staff-name"
+                  type="text"
+                  value={operatorName}
+                  onChange={(e) => handleOperatorNameChange(e.target.value)}
+                  placeholder="Shreeji Staff"
+                  maxLength={60}
+                  className="w-full h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-red-800"
+                />
+              </div>
+              {isAdminSession && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleExitAdminMode();
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Exit Admin Mode
+                </button>
+              )}
             </div>
           </aside>
         </div>
@@ -613,6 +719,25 @@ export default function App() {
 
         {/* Notifications */}
         <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-5">
+          {dbAuthWarning && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Database Setup Needed: </span>
+                  <span>{dbAuthWarning}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetryDatabaseConnection}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg whitespace-nowrap"
+              >
+                Retry Connection
+              </button>
+            </div>
+          )}
+
           {globalToast && (
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-3 text-xs font-medium text-emerald-800 flex items-center justify-between gap-4">
               <span>{globalToast}</span>
@@ -658,7 +783,7 @@ export default function App() {
           {activePage === 'new-dispatch' && (
             <NewDispatchView
               token={token}
-              operatorName={operatorLabel}
+              operatorName={effectiveOperatorLabel}
               config={config}
               masterData={masterData}
               existingDispatchIds={dispatches.map((d) => d.master.dispatchId)}
@@ -692,23 +817,69 @@ export default function App() {
             />
           )}
 
-          {activePage === 'admin-setup' && isOwnerAdmin && (
-            <SettingsView
-              token={token}
-              config={config}
-              onSaveConfig={handleSaveConfig}
-            />
+          {activePage === 'admin-setup' && isAdminRoute && (
+            isOwnerAdmin ? (
+              <SettingsView
+                token={token}
+                config={config}
+                masterData={masterData}
+                dispatches={dispatches}
+                onSaveConfig={handleSaveConfig}
+                onReloadMaster={() => refreshMasterData(undefined, undefined, true)}
+                onReloadDispatches={() => refreshDispatches()}
+                onConnectWorkspace={handleSwitchSheetsAccount}
+              />
+            ) : (
+              <div className="max-w-md mx-auto bg-white border border-red-200 rounded-2xl p-6 space-y-4 text-center">
+                <h2 className="text-base font-bold text-slate-900">
+                  Admin Login
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Sign in with your administrator Google account to manage
+                  database records, Google Sheets, Drive folders, and webhook
+                  settings.
+                </p>
+                {isNonAdminSignedIn && (
+                  <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-900">
+                    Signed-in account is not authorized as administrator. Please
+                    sign in with your Shreeji administrator Google account.
+                  </div>
+                )}
+                <GoogleSignInButton
+                  onClick={handleConnectWorkspace}
+                  disabled={isConnectingAdmin}
+                  label={
+                    isConnectingAdmin
+                      ? 'Signing in...'
+                      : 'Sign in as Admin (Google)'
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={handleExitAdminMode}
+                  className="w-full px-4 py-2 text-xs font-medium text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors"
+                >
+                  Back to Staff Dashboard
+                </button>
+              </div>
+            )
           )}
 
           {activePage === 'detail' && selectedDispatch && (
             <DispatchDetailView
               dispatch={selectedDispatch}
               token={token}
-              operatorName={operatorLabel}
+              operatorName={effectiveOperatorLabel}
               config={config}
               masterData={masterData}
+              isAdminSession={isAdminSession}
               onBack={() => setActivePage('history')}
               onUpdated={() => refreshDispatches()}
+              onDeleted={async () => {
+                setSelectedDispatchId(null);
+                setActivePage('history');
+                await refreshDispatches();
+              }}
             />
           )}
 

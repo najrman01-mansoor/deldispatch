@@ -16,6 +16,7 @@ import {
   SpreadsheetMetadata,
   TransportMode,
 } from '../types/dispatch';
+import { getIstIsoString } from '../utils/istTime';
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3';
@@ -354,7 +355,7 @@ export async function loadAllMasterData(
     vehicles,
     routes,
     drivers,
-    lastRefreshedAt: new Date().toISOString(),
+    lastRefreshedAt: getIstIsoString(),
   };
 }
 
@@ -651,7 +652,7 @@ export async function submitDispatchToSheets(
       common.dispatchDate
     ));
 
-  const nowIso = new Date().toISOString();
+  const nowIso = getIstIsoString();
   const resolvedProduct =
     common.productName === 'Other' && common.customProductName.trim()
       ? `Other: ${common.customProductName.trim()}`
@@ -756,6 +757,89 @@ export async function submitDispatchToSheets(
   );
 
   return { master: masterRecord, clients: clientRecords };
+}
+
+export async function appendExistingDispatchToSheets(
+  token: string,
+  config: SheetsWorkspaceConfig,
+  dispatch: DispatchWithClients
+): Promise<void> {
+  if (!config.dispatchSpreadsheetId) return;
+  const spreadsheetId = extractSpreadsheetId(config.dispatchSpreadsheetId);
+  await ensureDispatchSheetsExist(
+    token,
+    spreadsheetId,
+    config.dispatchMasterSheetName,
+    config.dispatchClientsSheetName
+  );
+
+  const master = dispatch.master;
+  const createdIst = getIstIsoString(master.createdAt);
+  const updatedIst = master.updatedAt ? getIstIsoString(master.updatedAt) : createdIst;
+
+  const masterRow = [
+    master.dispatchId,
+    master.dispatchDate,
+    master.driverName,
+    master.vehicleNumber,
+    master.routeName,
+    master.productName,
+    master.transportMode,
+    String(dispatch.clients.length || master.totalClients),
+    master.consignmentImageId || '',
+    master.consignmentImageUrl || '',
+    createdIst,
+    master.createdBy,
+    master.status,
+    updatedIst,
+    master.updatedBy || master.createdBy,
+    master.auditLog || '',
+  ];
+
+  const masterRange = encodeURIComponent(
+    `${quoteSheetName(config.dispatchMasterSheetName)}!A:P`
+  );
+  await googleFetch(
+    `${SHEETS_BASE}/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${masterRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values: [masterRow] }),
+    }
+  );
+
+  if (dispatch.clients.length > 0) {
+    const clientRows = dispatch.clients.map((cr) => [
+      cr.clientEntryId,
+      cr.dispatchId,
+      cr.clientName,
+      String(cr.orderQuantity),
+      cr.unit,
+      cr.calibrationTime,
+      cr.boxNumber,
+      cr.containerBulletsNumber,
+      cr.consignmentImageId || '',
+      cr.consignmentImageUrl || '',
+      getIstIsoString(cr.createdAt),
+    ]);
+    const clientsRange = encodeURIComponent(
+      `${quoteSheetName(config.dispatchClientsSheetName)}!A:K`
+    );
+    await googleFetch(
+      `${SHEETS_BASE}/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${clientsRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+      token,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values: clientRows }),
+      }
+    );
+  }
 }
 
 export async function fetchAllDispatches(
@@ -867,7 +951,7 @@ export async function updateDispatchRecord(
     throw new Error('Cannot update dispatch row without sheet row reference.');
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = getIstIsoString();
   const auditEntry = `${nowIso} | ${editorName} | ${auditSummary}`;
   const combinedAuditLog = updatedMaster.auditLog
     ? `${updatedMaster.auditLog}\n${auditEntry}`

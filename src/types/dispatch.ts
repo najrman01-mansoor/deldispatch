@@ -32,6 +32,7 @@ export type OrderUnit = 'mCi' | 'Dose';
 export type DispatchStatus = 'Dispatched' | 'In Transit' | 'Delivered' | 'Cancelled';
 
 export interface MasterClient {
+  id?: string;
   name: string;
   code?: string;
   city?: string;
@@ -40,6 +41,7 @@ export interface MasterClient {
 }
 
 export interface MasterVehicle {
+  id?: string;
   vehicleNumber: string;
   driverName?: string;
   vehicleType?: string;
@@ -47,6 +49,7 @@ export interface MasterVehicle {
 }
 
 export interface MasterRoute {
+  id?: string;
   routeName: string;
   destination?: string;
   defaultMode?: string;
@@ -54,6 +57,7 @@ export interface MasterRoute {
 }
 
 export interface MasterDriver {
+  id?: string;
   driverName: string;
   phone?: string;
   source: 'vehicle_master' | 'driver_sheet';
@@ -95,6 +99,7 @@ export interface SheetsWorkspaceConfig {
   driveFolderName?: string;
   n8nWebhookEnabled: boolean;
   n8nWebhookUrl: string;
+  appsScriptUrl?: string;
 }
 
 export interface ClientOrderDraft {

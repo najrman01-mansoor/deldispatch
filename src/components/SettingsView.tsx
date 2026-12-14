@@ -11,7 +11,9 @@ import {
   Webhook,
 } from 'lucide-react';
 import {
+  DispatchWithClients,
   DriveFileSummary,
+  MasterDataBundle,
   SheetsWorkspaceConfig,
   SpreadsheetMetadata,
 } from '../types/dispatch';
@@ -28,14 +30,22 @@ import {
 } from '../services/googleSheetsDrive';
 import {
   DEFAULT_N8N_WEBHOOK_URL,
+  syncDispatchViaAppsScript,
   triggerN8nWebhook,
 } from '../services/webhookService';
+import { getIstIsoString } from '../utils/istTime';
 import { ConfirmDialog } from './ConfirmDialog';
+import { AdminDatabaseManager } from './AdminDatabaseManager';
 
 interface SettingsViewProps {
   token: string | null;
   config: SheetsWorkspaceConfig;
+  masterData: MasterDataBundle;
+  dispatches: DispatchWithClients[];
   onSaveConfig: (next: SheetsWorkspaceConfig) => Promise<void>;
+  onReloadMaster: () => Promise<void>;
+  onReloadDispatches: () => Promise<void>;
+  onConnectWorkspace?: () => Promise<void>;
 }
 
 function guessColumn(headers: string[], keywords: string[]): string {
@@ -53,7 +63,12 @@ function guessColumn(headers: string[], keywords: string[]): string {
 export const SettingsView: React.FC<SettingsViewProps> = ({
   token,
   config,
+  masterData,
+  dispatches,
   onSaveConfig,
+  onReloadMaster,
+  onReloadDispatches,
+  onConnectWorkspace,
 }) => {
   const [draft, setDraft] = useState<SheetsWorkspaceConfig>(config);
   const [driveSheets, setDriveSheets] = useState<DriveFileSummary[]>([]);
@@ -70,6 +85,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     ok: boolean;
     message: string;
   } | null>(null);
+  const [isTestingAppsScript, setIsTestingAppsScript] = useState(false);
+  const [appsScriptTestStatus, setAppsScriptTestStatus] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [showAppsScriptCode, setShowAppsScriptCode] = useState(false);
+  const [copiedAppsScript, setCopiedAppsScript] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showCreateSpreadsheetConfirm, setShowCreateSpreadsheetConfirm] =
@@ -420,9 +442,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       test: true,
       message: 'Connection test from SHREEJI DISPATCH MANAGER',
       sampleCalibrationTime: '13:30',
+      sampleIstTimestamp: getIstIsoString(),
     });
     setWebhookTestStatus({ ok: res.ok, message: res.message });
     setIsTestingWebhook(false);
+  };
+
+  const APPS_SCRIPT_CODE = `function doPost(e) {
+  var data = JSON.parse(e.postData.contents || '{}');
+  if (data.event === 'sheets.test') {
+    return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+  }
+  var ss = data.spreadsheetId ? SpreadsheetApp.openById(data.spreadsheetId) : SpreadsheetApp.getActiveSpreadsheet();
+  var masterName = data.dispatchMasterSheetName || 'DISPATCH_MASTER';
+  var clientsName = data.dispatchClientsSheetName || 'DISPATCH_CLIENTS';
+  var masterSheet = ss.getSheetByName(masterName) || ss.insertSheet(masterName);
+  var clientsSheet = ss.getSheetByName(clientsName) || ss.insertSheet(clientsName);
+  if (masterSheet.getLastRow() === 0) {
+    masterSheet.appendRow(['Dispatch_ID','Dispatch_Date','Driver_Name','Vehicle_Number','Route_Name','Product_Name','Transport_Mode','Total_Clients','Consignment_Image_ID','Consignment_Image_URL','Created_At','Created_By','Status','Updated_At','Updated_By','Audit_Log']);
+  }
+  if (clientsSheet.getLastRow() === 0) {
+    clientsSheet.appendRow(['Client_Entry_ID','Dispatch_ID','Client_Name','Order_Quantity','Unit','Calibration_Time','Box_Number','Container_Bullets_Number','Consignment_Image_ID','Consignment_Image_URL','Created_At']);
+  }
+  if (data.masterRow && data.masterRow.length) {
+    var mVals = masterSheet.getDataRange().getValues();
+    var mRowIdx = -1;
+    for (var i = 1; i < mVals.length; i++) {
+      if (String(mVals[i][0]) === String(data.dispatchId)) { mRowIdx = i + 1; break; }
+    }
+    if (mRowIdx > 0) {
+      masterSheet.getRange(mRowIdx, 1, 1, data.masterRow.length).setValues([data.masterRow]);
+    } else {
+      masterSheet.appendRow(data.masterRow);
+    }
+  }
+  if (data.clientRows && data.clientRows.length) {
+    var cVals = clientsSheet.getDataRange().getValues();
+    data.clientRows.forEach(function(row) {
+      var cRowIdx = -1;
+      for (var j = 1; j < cVals.length; j++) {
+        if (String(cVals[j][0]) === String(row[0])) { cRowIdx = j + 1; break; }
+      }
+      if (cRowIdx > 0) {
+        clientsSheet.getRange(cRowIdx, 1, 1, row.length).setValues([row]);
+      } else {
+        clientsSheet.appendRow(row);
+      }
+    });
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}`;
+
+  const handleTestAppsScript = async () => {
+    const url = (draft.appsScriptUrl || '').trim();
+    if (!url) {
+      setAppsScriptTestStatus({
+        ok: false,
+        message: 'Paste your Google Apps Script Web App URL first.',
+      });
+      return;
+    }
+    setIsTestingAppsScript(true);
+    setAppsScriptTestStatus(null);
+    const res = await syncDispatchViaAppsScript(url, draft, 'sheets.test');
+    setAppsScriptTestStatus({ ok: res.ok, message: res.message });
+    setIsTestingAppsScript(false);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -755,7 +839,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <form onSubmit={handleSave} className="space-y-6">
+    <div className="space-y-8">
+      <form onSubmit={handleSave} className="space-y-6">
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
@@ -767,7 +852,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onConnectWorkspace && (
+            <button
+              type="button"
+              onClick={onConnectWorkspace}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors"
+            >
+              {token ? 'Switch Google Sheets Account' : 'Connect Google Sheets & Drive'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowGuide((v) => !v)}
@@ -1131,6 +1225,87 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
           </div>
         </div>
+
+        <div className="pt-4 border-t border-slate-100 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-900">
+                Direct Staff-to-Google-Sheet Sync (Google Apps Script Web App URL)
+              </h4>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Allows normal staff users (without Google login) to write directly into your Google Sheet immediately on submit. Admin opens also auto-sync any pending rows.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAppsScriptCode((v) => !v)}
+              className="px-3 py-1.5 text-xs font-medium text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors"
+            >
+              {showAppsScriptCode ? 'Hide Script Code' : 'Get Apps Script Code'}
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+            <div className="flex-1">
+              <input
+                type="url"
+                value={draft.appsScriptUrl || ''}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    appsScriptUrl: e.target.value,
+                  }))
+                }
+                placeholder="https://script.google.com/macros/s/.../exec"
+                className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-red-600"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={isTestingAppsScript}
+              onClick={handleTestAppsScript}
+              className="inline-flex items-center justify-center gap-1.5 px-4 h-10 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              {isTestingAppsScript ? 'Testing...' : 'Test Sheet Sync'}
+            </button>
+          </div>
+
+          {appsScriptTestStatus && (
+            <div
+              className={`px-3.5 py-2 rounded-lg border text-xs ${
+                appsScriptTestStatus.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-red-50 border-red-200 text-red-800'
+              }`}
+            >
+              {appsScriptTestStatus.message}
+            </div>
+          )}
+
+          {showAppsScriptCode && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
+                <span>
+                  In your Google Sheet: <strong>Extensions → Apps Script</strong>, paste this code, click <strong>Deploy → New deployment → Web app</strong> (Execute as: <strong>Me</strong>, Who has access: <strong>Anyone</strong>), and paste the <code>/exec</code> URL above.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(APPS_SCRIPT_CODE);
+                    setCopiedAppsScript(true);
+                    setTimeout(() => setCopiedAppsScript(false), 2000);
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded shrink-0"
+                >
+                  {copiedAppsScript ? 'Copied!' : 'Copy Code'}
+                </button>
+              </div>
+              <pre className="text-[11px] font-mono bg-white border border-slate-200 rounded p-2.5 overflow-x-auto max-h-48 text-slate-800">
+                {APPS_SCRIPT_CODE}
+              </pre>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* F. n8n Automation Webhook */}
@@ -1260,6 +1435,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         onConfirm={handleCreateDriveFolder}
         onCancel={() => setShowCreateFolderConfirm(false)}
       />
-    </form>
+      </form>
+
+      <AdminDatabaseManager
+        masterData={masterData}
+        dispatches={dispatches}
+        onReloadMaster={onReloadMaster}
+        onReloadDispatches={onReloadDispatches}
+      />
+    </div>
   );
 };

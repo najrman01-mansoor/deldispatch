@@ -301,9 +301,59 @@
         "n8nWebhookUrl": {
           "type": "string",
           "maxLength": 512
+        },
+        "appsScriptUrl": {
+          "type": "string",
+          "maxLength": 512
         }
       },
       "required": ["orgId", "n8nWebhookEnabled", "n8nWebhookUrl"]
+    },
+    "ConsignmentImage": {
+      "title": "ConsignmentImage",
+      "description": "Compressed consignment photograph stored in Firestore for universal staff access.",
+      "type": "object",
+      "properties": {
+        "dispatchId": {
+          "type": "string",
+          "pattern": "^SHJ-[0-9]{8}-[0-9]{3}$",
+          "maxLength": 32
+        },
+        "orgId": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 30,
+          "maxLength": 900000
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "dispatchId",
+        "orgId",
+        "fileName",
+        "mimeType",
+        "dataUrl",
+        "createdByUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -314,6 +364,10 @@
     "/dispatches/{dispatchId}/clients/{clientEntryId}": {
       "schema": { "$ref": "#/entities/DispatchClient" },
       "description": "Client order line items belonging to a parent dispatch."
+    },
+    "/consignment_images/{dispatchId}": {
+      "schema": { "$ref": "#/entities/ConsignmentImage" },
+      "description": "Compressed dispatch consignment photos created atomically with parent dispatches."
     },
     "/master_lists/{listId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/MasterItem" },

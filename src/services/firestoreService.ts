@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -13,7 +14,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { getActiveFirebaseConfig } from './firebaseConfigManager';
 import { app, auth } from './googleAuth';
 import {
   ClientOrderDraft,
@@ -32,9 +33,9 @@ import {
   TransportMode,
 } from '../types/dispatch';
 import { DEFAULT_WORKSPACE_CONFIG } from './configStorage';
+import { getIstIsoString } from '../utils/istTime';
 
-const configuredDbId = (firebaseConfig as { firestoreDatabaseId?: string })
-  .firestoreDatabaseId;
+const configuredDbId = getActiveFirebaseConfig().firestoreDatabaseId;
 export const db = configuredDbId
   ? getFirestore(app, configuredDbId)
   : getFirestore(app);
@@ -109,10 +110,10 @@ export async function testFirestoreConnection(): Promise<void> {
 
 function timestampToIso(val: unknown): string {
   if (val instanceof Timestamp) {
-    return val.toDate().toISOString();
+    return getIstIsoString(val.toDate());
   }
-  if (typeof val === 'string') return val;
-  return new Date().toISOString();
+  if (typeof val === 'string') return getIstIsoString(val);
+  return getIstIsoString();
 }
 
 export async function loadSharedWorkspaceConfig(): Promise<SheetsWorkspaceConfig | null> {
@@ -168,6 +169,7 @@ export async function loadSharedWorkspaceConfig(): Promise<SheetsWorkspaceConfig
       n8nWebhookUrl: String(
         d.n8nWebhookUrl || DEFAULT_WORKSPACE_CONFIG.n8nWebhookUrl
       ),
+      appsScriptUrl: String(d.appsScriptUrl || ''),
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
@@ -224,6 +226,7 @@ export async function saveSharedWorkspaceConfig(
       driveFolderId: config.driveFolderId.slice(0, 128),
       n8nWebhookEnabled: config.n8nWebhookEnabled,
       n8nWebhookUrl: config.n8nWebhookUrl.slice(0, 512),
+      appsScriptUrl: (config.appsScriptUrl || '').slice(0, 512),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -329,7 +332,7 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
         limit(5000)
       );
       const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data());
+      return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Record<string, unknown>));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, path);
     }
@@ -345,13 +348,15 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
   if (
     clientDocs.length === 0 &&
     vehicleDocs.length === 0 &&
-    routeDocs.length === 0
+    routeDocs.length === 0 &&
+    driverDocs.length === 0
   ) {
     return null;
   }
 
   const clients: MasterClient[] = clientDocs
     .map((d) => ({
+      id: String(d.id || ''),
       name: String(d.primaryValue || ''),
       code: d.secondaryValue ? String(d.secondaryValue) : undefined,
       city: d.tertiaryValue ? String(d.tertiaryValue) : undefined,
@@ -362,6 +367,7 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
 
   const vehicles: MasterVehicle[] = vehicleDocs
     .map((d) => ({
+      id: String(d.id || ''),
       vehicleNumber: String(d.primaryValue || ''),
       driverName: d.driverValue ? String(d.driverValue) : undefined,
       vehicleType: d.secondaryValue ? String(d.secondaryValue) : undefined,
@@ -372,6 +378,7 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
 
   const routes: MasterRoute[] = routeDocs
     .map((d) => ({
+      id: String(d.id || ''),
       routeName: String(d.primaryValue || ''),
       destination: d.secondaryValue ? String(d.secondaryValue) : undefined,
       defaultMode: d.tertiaryValue ? String(d.tertiaryValue) : undefined,
@@ -382,6 +389,7 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
 
   const drivers: MasterDriver[] = driverDocs
     .map((d) => ({
+      id: String(d.id || ''),
       driverName: String(d.primaryValue || ''),
       phone: d.secondaryValue ? String(d.secondaryValue) : undefined,
       source: 'driver_sheet' as const,
@@ -395,7 +403,7 @@ export async function loadMasterListsFromFirestore(): Promise<MasterDataBundle |
     vehicles,
     routes,
     drivers,
-    lastRefreshedAt: new Date().toISOString(),
+    lastRefreshedAt: getIstIsoString(),
   };
 }
 
@@ -446,12 +454,36 @@ export async function generateNextFirestoreDispatchId(
   }
 }
 
+export async function fetchConsignmentImageFromFirestore(
+  dispatchId: string
+): Promise<string | null> {
+  const uid = auth.currentUser?.uid;
+  if (!uid || !dispatchId) return null;
+  const path = `consignment_images/${dispatchId}`;
+  try {
+    const snap = await getDoc(doc(db, 'consignment_images', dispatchId));
+    if (!snap.exists()) return null;
+    const dataUrl = snap.data().dataUrl;
+    return typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')
+      ? dataUrl
+      : null;
+  } catch (error) {
+    console.warn(`Unable to load consignment image at ${path}:`, error);
+    return null;
+  }
+}
+
 export async function saveDispatchToFirestore(
   common: CommonDispatchDraft,
   clients: ClientOrderDraft[],
   operatorName: string,
   explicitDispatchId?: string,
-  extraKnownIds: string[] = []
+  extraKnownIds: string[] = [],
+  compressedImage?: {
+    fileName: string;
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+    dataUrl: string;
+  }
 ): Promise<DispatchWithClients> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
@@ -467,9 +499,14 @@ export async function saveDispatchToFirestore(
       ? `Other: ${common.customProductName.trim()}`
       : common.productName;
 
-  const nowIso = new Date().toISOString();
+  const nowIso = getIstIsoString();
   const safeOperator = operatorName.slice(0, 120) || 'Shreeji Dispatch Operator';
   const auditEntry = `${nowIso} | ${safeOperator} | Created dispatch with ${clients.length} client(s)`;
+
+  const resolvedImageId = (
+    common.uploadedFileId || (compressedImage ? `db:${dispatchId}` : '')
+  ).slice(0, 128);
+  const resolvedImageUrl = (common.uploadedFileUrl || '').slice(0, 512);
 
   const batch = writeBatch(db);
   const dispatchRef = doc(db, 'dispatches', dispatchId);
@@ -484,14 +521,27 @@ export async function saveDispatchToFirestore(
     productName: resolvedProduct.slice(0, 120),
     transportMode: common.transportMode as TransportMode,
     totalClients: clients.length,
-    consignmentImageId: (common.uploadedFileId || '').slice(0, 128),
-    consignmentImageUrl: (common.uploadedFileUrl || '').slice(0, 512),
+    consignmentImageId: resolvedImageId,
+    consignmentImageUrl: resolvedImageUrl,
     status: 'Dispatched',
     createdByUid: uid,
     createdByName: safeOperator,
     createdAt: serverTimestamp(),
     auditLog: auditEntry.slice(0, 4000),
   });
+
+  if (compressedImage?.dataUrl) {
+    const imageRef = doc(db, 'consignment_images', dispatchId);
+    batch.set(imageRef, {
+      dispatchId,
+      orgId: 'SHREEJI',
+      fileName: compressedImage.fileName.slice(0, 160),
+      mimeType: compressedImage.mimeType,
+      dataUrl: compressedImage.dataUrl,
+      createdByUid: uid,
+      createdAt: serverTimestamp(),
+    });
+  }
 
   const clientRecords: DispatchClientRecord[] = clients.map((c, index) => {
     const clientEntryId = `${dispatchId}-C${String(index + 1).padStart(
@@ -548,8 +598,8 @@ export async function saveDispatchToFirestore(
     productName: resolvedProduct,
     transportMode: common.transportMode as TransportMode,
     totalClients: clients.length,
-    consignmentImageId: common.uploadedFileId || '',
-    consignmentImageUrl: common.uploadedFileUrl || '',
+    consignmentImageId: resolvedImageId,
+    consignmentImageUrl: resolvedImageUrl,
     createdAt: nowIso,
     createdBy: safeOperator,
     createdByUid: uid,
@@ -659,7 +709,7 @@ export async function updateDispatchInFirestore(
   auditSummary: string
 ): Promise<void> {
   const path = `dispatches/${updatedMaster.dispatchId}`;
-  const nowIso = new Date().toISOString();
+  const nowIso = getIstIsoString();
   const safeOperator = operatorName.slice(0, 120) || 'Shreeji Dispatch Operator';
   const entry = `${nowIso} | ${safeOperator} | ${auditSummary}`;
   const combinedAudit = updatedMaster.auditLog
@@ -701,5 +751,83 @@ export async function updateDispatchInFirestore(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function upsertMasterItemInFirestore(
+  listType: 'clients' | 'vehicles' | 'routes' | 'drivers',
+  existingId: string | undefined,
+  item: {
+    primaryValue: string;
+    secondaryValue?: string;
+    tertiaryValue?: string;
+    driverValue?: string;
+  }
+): Promise<string> {
+  const itemId =
+    existingId && /^[a-zA-Z0-9_-]+$/.test(existingId)
+      ? existingId
+      : `${listType}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const path = `master_lists/${listType}/items/${itemId}`;
+  try {
+    await setDoc(
+      doc(db, 'master_lists', listType),
+      { updatedAt: serverTimestamp() },
+      { merge: true }
+    );
+    const payload: Record<string, string> = {
+      orgId: 'SHREEJI',
+      listType,
+      primaryValue: item.primaryValue.trim().slice(0, 200),
+    };
+    if (item.secondaryValue?.trim()) {
+      payload.secondaryValue = item.secondaryValue.trim().slice(0, 200);
+    }
+    if (item.tertiaryValue?.trim()) {
+      payload.tertiaryValue = item.tertiaryValue.trim().slice(0, 200);
+    }
+    if (item.driverValue?.trim()) {
+      payload.driverValue = item.driverValue.trim().slice(0, 160);
+    }
+    await setDoc(doc(db, 'master_lists', listType, 'items', itemId), payload);
+    return itemId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteMasterItemFromFirestore(
+  listType: 'clients' | 'vehicles' | 'routes' | 'drivers',
+  itemId: string
+): Promise<void> {
+  const path = `master_lists/${listType}/items/${itemId}`;
+  try {
+    await deleteDoc(doc(db, 'master_lists', listType, 'items', itemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteDispatchFromFirestore(
+  dispatchId: string
+): Promise<void> {
+  const path = `dispatches/${dispatchId}`;
+  try {
+    const clientsSnap = await getDocs(
+      query(
+        collection(db, 'dispatches', dispatchId, 'clients'),
+        where('orgId', '==', 'SHREEJI'),
+        limit(250)
+      )
+    );
+    const batch = writeBatch(db);
+    for (const cDoc of clientsSnap.docs) {
+      batch.delete(cDoc.ref);
+    }
+    batch.delete(doc(db, 'consignment_images', dispatchId));
+    batch.delete(doc(db, 'dispatches', dispatchId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

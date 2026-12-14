@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, ImageOff, Loader2, Maximize2 } from 'lucide-react';
 import { fetchPrivateDriveImageUrl } from '../services/googleSheetsDrive';
+import { fetchConsignmentImageFromFirestore } from '../services/firestoreService';
 
 interface PrivateDriveImageProps {
+  dispatchId?: string;
   fileId: string;
   webViewLink?: string;
   token: string | null;
@@ -12,6 +14,7 @@ interface PrivateDriveImageProps {
 }
 
 export const PrivateDriveImage: React.FC<PrivateDriveImageProps> = ({
+  dispatchId,
   fileId,
   webViewLink,
   token,
@@ -25,27 +28,61 @@ export const PrivateDriveImage: React.FC<PrivateDriveImageProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (!fileId || !token) {
+    const isDatabaseImage = fileId.startsWith('db:');
+    const targetDispatchId =
+      dispatchId || (isDatabaseImage ? fileId.slice(3) : '');
+
+    if (!fileId && !targetDispatchId) {
       setSrc(null);
+      setLoading(false);
       return;
     }
+
     setLoading(true);
     setError(null);
-    fetchPrivateDriveImageUrl(token, fileId)
-      .then((url) => {
-        if (active) setSrc(url);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Failed to load image');
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+
+    (async () => {
+      try {
+        if (fileId && !isDatabaseImage && token) {
+          try {
+            const driveUrl = await fetchPrivateDriveImageUrl(token, fileId);
+            if (active) {
+              setSrc(driveUrl);
+              return;
+            }
+          } catch {
+            // Fall back to Firestore consignment_images if Drive access is unavailable for this staff account
+          }
+        }
+
+        if (targetDispatchId) {
+          const dbDataUrl = await fetchConsignmentImageFromFirestore(
+            targetDispatchId
+          );
+          if (active && dbDataUrl) {
+            setSrc(dbDataUrl);
+            return;
+          }
+        }
+
+        if (active) {
+          setSrc(null);
+        }
+      } catch (err) {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Failed to load image');
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    })();
 
     return () => {
       active = false;
     };
-  }, [fileId, token]);
+  }, [dispatchId, fileId, token]);
 
   if (!fileId && !webViewLink) {
     return (
@@ -69,7 +106,7 @@ export const PrivateDriveImage: React.FC<PrivateDriveImageProps> = ({
     return (
       <div className="w-full h-36 bg-slate-100 border border-slate-200 rounded-lg flex flex-col items-center justify-center text-slate-500 text-xs px-3 text-center gap-2">
         <ImageOff className="w-5 h-5 text-slate-400" />
-        <span>{error || 'Private consignment image'}</span>
+        <span>{error || 'Consignment photo preview unavailable'}</span>
         {webViewLink && (
           <a
             href={webViewLink}

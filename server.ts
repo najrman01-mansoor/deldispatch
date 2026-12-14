@@ -69,6 +69,75 @@ async function startServer() {
     }
   });
 
+  app.post('/api/sheets/apps-script', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const targetUrl = String(body.appsScriptUrl || '').trim();
+      if (!targetUrl) {
+        res.status(400).json({
+          ok: false,
+          status: 400,
+          message: 'Missing Google Apps Script URL.',
+        });
+        return;
+      }
+
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(targetUrl);
+      } catch {
+        res.status(400).json({
+          ok: false,
+          status: 400,
+          message: 'Invalid Google Apps Script URL.',
+        });
+        return;
+      }
+
+      if (
+        parsedUrl.protocol !== 'https:' ||
+        !parsedUrl.hostname.endsWith('script.google.com')
+      ) {
+        res.status(400).json({
+          ok: false,
+          status: 400,
+          message: 'URL must be a valid https://script.google.com Web App URL.',
+        });
+        return;
+      }
+
+      const upstreamRes = await fetch(parsedUrl.toString(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Shreeji-Dispatch-Manager/1.0',
+        },
+        redirect: 'follow',
+        body: JSON.stringify(body.payload || {}),
+      });
+
+      const responseText = await upstreamRes.text();
+      res.status(200).json({
+        ok: upstreamRes.ok,
+        status: upstreamRes.status,
+        message: upstreamRes.ok
+          ? 'Synced to Google Sheet.'
+          : `Apps Script returned HTTP ${upstreamRes.status}`,
+        responseBody: responseText.slice(0, 500),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Failed to reach Google Apps Script.';
+      res.status(502).json({
+        ok: false,
+        status: 502,
+        message,
+      });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

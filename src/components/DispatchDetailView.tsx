@@ -5,6 +5,7 @@ import {
   Edit3,
   History,
   Save,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -22,8 +23,15 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { SearchableSelect } from './SearchableSelect';
 import { isValidRailwayTime, RailwayTimeInput } from './RailwayTimeInput';
 import { updateDispatchRecord } from '../services/googleSheetsDrive';
-import { updateDispatchInFirestore } from '../services/firestoreService';
-import { triggerN8nWebhook } from '../services/webhookService';
+import {
+  deleteDispatchFromFirestore,
+  updateDispatchInFirestore,
+} from '../services/firestoreService';
+import {
+  syncDispatchViaAppsScript,
+  triggerN8nWebhook,
+} from '../services/webhookService';
+import { formatIstDisplayDateTime } from '../utils/istTime';
 
 interface DispatchDetailViewProps {
   dispatch: DispatchWithClients;
@@ -31,8 +39,10 @@ interface DispatchDetailViewProps {
   operatorName: string;
   config: SheetsWorkspaceConfig;
   masterData: MasterDataBundle;
+  isAdminSession?: boolean;
   onBack: () => void;
   onUpdated: () => Promise<void>;
+  onDeleted?: () => Promise<void>;
 }
 
 const STATUS_OPTIONS: DispatchStatus[] = [
@@ -48,8 +58,10 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
   operatorName,
   config,
   masterData,
+  isAdminSession = false,
   onBack,
   onUpdated,
+  onDeleted,
 }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [editMaster, setEditMaster] = useState<DispatchMasterRecord>(
@@ -60,7 +72,9 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
   );
   const [editReason, setEditReason] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -154,6 +168,17 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
         } catch (sheetErr) {
           console.warn('Google Sheets update skipped or failed:', sheetErr);
         }
+      } else if (config.appsScriptUrl) {
+        try {
+          await syncDispatchViaAppsScript(
+            config.appsScriptUrl,
+            config,
+            'dispatch.updated',
+            { master: editMaster, clients: editClients }
+          );
+        } catch (appsErr) {
+          console.warn('Apps Script sheet update skipped or failed:', appsErr);
+        }
       }
 
       // 3. Trigger n8n webhook
@@ -207,21 +232,33 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
             <p className="text-xs text-slate-500">
               Created by {dispatch.master.createdBy || 'Operator'} ·{' '}
               {dispatch.master.createdAt
-                ? new Date(dispatch.master.createdAt).toLocaleString()
+                ? formatIstDisplayDateTime(dispatch.master.createdAt)
                 : dispatch.master.dispatchDate}
             </p>
           </div>
         </div>
 
         {!isEditing && (
-          <button
-            type="button"
-            onClick={startEditing}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Edit3 className="w-3.5 h-3.5" />
-            Edit Dispatch
-          </button>
+          <div className="flex items-center gap-2">
+            {isAdminSession && (
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Dispatch
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={startEditing}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              Edit Dispatch
+            </button>
+          </div>
         )}
       </div>
 
@@ -310,7 +347,7 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
                     <div className="text-xs text-slate-500">Last Updated</div>
                     <div className="mt-1 text-xs text-slate-700">
                       {dispatch.master.updatedAt
-                        ? `${new Date(dispatch.master.updatedAt).toLocaleString()} (${
+                        ? `${formatIstDisplayDateTime(dispatch.master.updatedAt)} (${
                             dispatch.master.updatedBy || 'Operator'
                           })`
                         : 'Not modified'}
@@ -415,6 +452,7 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
                 Consignment Picture
               </div>
               <PrivateDriveImage
+                dispatchId={dispatch.master.dispatchId}
                 fileId={dispatch.master.consignmentImageId}
                 webViewLink={dispatch.master.consignmentImageUrl}
                 token={token}
@@ -612,7 +650,9 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
         {auditEntries.length === 0 ? (
           <p className="text-xs text-slate-500">
             Created by {dispatch.master.createdBy || 'Operator'} on{' '}
-            {dispatch.master.createdAt || dispatch.master.dispatchDate}
+            {dispatch.master.createdAt
+              ? formatIstDisplayDateTime(dispatch.master.createdAt)
+              : dispatch.master.dispatchDate}
           </p>
         ) : (
           <ul className="space-y-2 text-xs text-slate-700 font-mono">
@@ -637,6 +677,37 @@ export const DispatchDetailView: React.FC<DispatchDetailViewProps> = ({
         busy={isSaving}
         onConfirm={handleConfirmSave}
         onCancel={() => setShowConfirm(false)}
+      />
+
+      <ConfirmDialog
+        open={showDeleteConfirm}
+        title={`Delete Dispatch ${dispatch.master.dispatchId}?`}
+        description="This permanently deletes this dispatch record, all associated client orders, and its consignment image from Firestore."
+        confirmLabel="Permanently Delete"
+        busy={isDeleting}
+        onConfirm={async () => {
+          setIsDeleting(true);
+          try {
+            await deleteDispatchFromFirestore(dispatch.master.dispatchId);
+            setShowDeleteConfirm(false);
+            if (onDeleted) {
+              await onDeleted();
+            } else {
+              await onUpdated();
+              onBack();
+            }
+          } catch (err) {
+            setShowDeleteConfirm(false);
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'Failed to delete dispatch record.'
+            );
+          } finally {
+            setIsDeleting(false);
+          }
+        }}
+        onCancel={() => setShowDeleteConfirm(false)}
       />
 
       {/* Lightbox for Consignment Image */}

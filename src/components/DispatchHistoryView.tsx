@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Download, RotateCcw, Search } from 'lucide-react';
 import { DispatchWithClients, PRODUCT_OPTIONS } from '../types/dispatch';
+import { getIstDateInputValue, getIstIsoString } from '../utils/istTime';
 
 interface DispatchHistoryViewProps {
   dispatches: DispatchWithClients[];
@@ -109,7 +110,7 @@ export const DispatchHistoryView: React.FC<DispatchHistoryViewProps> = ({
             '',
             master.consignmentImageId || '',
             master.createdBy,
-            master.createdAt,
+            master.createdAt ? getIstIsoString(master.createdAt) : '',
           ]
             .map(escapeCsvCell)
             .join(',')
@@ -135,7 +136,7 @@ export const DispatchHistoryView: React.FC<DispatchHistoryViewProps> = ({
               c.containerBulletsNumber,
               master.consignmentImageId || c.consignmentImageId || '',
               master.createdBy,
-              master.createdAt,
+              master.createdAt ? getIstIsoString(master.createdAt) : '',
             ]
               .map(escapeCsvCell)
               .join(',')
@@ -149,9 +150,7 @@ export const DispatchHistoryView: React.FC<DispatchHistoryViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `shreeji_dispatch_history_${new Date()
-      .toISOString()
-      .slice(0, 10)}.csv`;
+    a.download = `shreeji_dispatch_history_${getIstDateInputValue()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

@@ -28,10 +28,14 @@ import {
   uploadConsignmentImage,
 } from '../services/googleSheetsDrive';
 import { saveDispatchToFirestore } from '../services/firestoreService';
+import { getCurrentUser, retryAnonymousSession } from '../services/googleAuth';
+import { compressImageToDataUrl } from '../utils/imageCompression';
 import {
+  syncDispatchViaAppsScript,
   triggerN8nWebhook,
   WebhookTriggerResult,
 } from '../services/webhookService';
+import { getIstDateInputValue } from '../utils/istTime';
 
 interface NewDispatchViewProps {
   token: string | null;
@@ -53,11 +57,7 @@ const ACCEPTED_MIME_TYPES = new Set([
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 function getTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getIstDateInputValue();
 }
 
 function createEmptyCommonDraft(): CommonDispatchDraft {
@@ -430,10 +430,6 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
     if (submittingLockRef.current || isSubmitting) return;
     setSubmitError(null);
 
-    if (!token) {
-      setSubmitError('Please sign in with Google before submitting a dispatch.');
-      return;
-    }
     if (!validateAll()) {
       setSubmitError(
         'Please fix the highlighted validation fields before submitting.'
@@ -441,21 +437,37 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
       return;
     }
 
+    if (!getCurrentUser()) {
+      try {
+        await retryAnonymousSession();
+      } catch (authErr) {
+        setSubmitError(
+          authErr instanceof Error
+            ? authErr.message
+            : 'Database session is not enabled yet in Firebase Console.'
+        );
+        return;
+      }
+    }
+
     submittingLockRef.current = true;
     setIsSubmitting(true);
 
     try {
       let commonWithUpload: CommonDispatchDraft = { ...common };
+      let compressedForDb:
+        | {
+            fileName: string;
+            mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+            dataUrl: string;
+          }
+        | undefined;
 
-      if (!commonWithUpload.uploadedFileId) {
-        if (!commonWithUpload.imageFile) {
-          throw new Error('Missing consignment picture.');
-        }
-
+      if (commonWithUpload.imageFile) {
         setCommon((prev) => ({
           ...prev,
           uploadStatus: 'uploading',
-          uploadProgress: 5,
+          uploadProgress: 15,
           uploadError: undefined,
         }));
 
@@ -469,28 +481,47 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
         const targetFileName = `${commonWithUpload.dispatchDate}_${safeVehicleSlug}_${safeRouteSlug}.${ext}`;
 
         try {
-          const uploaded = await uploadConsignmentImage(
-            token,
+          const compressed = await compressImageToDataUrl(
             commonWithUpload.imageFile,
-            config.driveFolderId,
-            targetFileName,
-            (pct) => {
-              setCommon((prev) => ({ ...prev, uploadProgress: pct }));
-            }
+            targetFileName
           );
+          compressedForDb = compressed;
+          setCommon((prev) => ({ ...prev, uploadProgress: 50 }));
+
+          // Optional Drive upload when owner Workspace OAuth token is connected
+          if (token && !commonWithUpload.uploadedFileId) {
+            try {
+              const uploaded = await uploadConsignmentImage(
+                token,
+                commonWithUpload.imageFile,
+                config.driveFolderId,
+                targetFileName,
+                (pct) => {
+                  const mapped = 50 + Math.round(pct * 0.45);
+                  setCommon((prev) => ({ ...prev, uploadProgress: mapped }));
+                }
+              );
+              commonWithUpload = {
+                ...commonWithUpload,
+                uploadedFileId: uploaded.fileId,
+                uploadedFileUrl: uploaded.webViewLink,
+              };
+            } catch (driveErr) {
+              console.warn('Optional Drive image upload skipped:', driveErr);
+            }
+          }
+
           commonWithUpload = {
             ...commonWithUpload,
             uploadStatus: 'uploaded',
             uploadProgress: 100,
-            uploadedFileId: uploaded.fileId,
-            uploadedFileUrl: uploaded.webViewLink,
           };
           setCommon(commonWithUpload);
         } catch (uploadErr) {
           const msg =
             uploadErr instanceof Error
               ? uploadErr.message
-              : 'Drive image upload failed';
+              : 'Image preparation failed';
           setCommon((prev) => ({
             ...prev,
             uploadStatus: 'error',
@@ -500,17 +531,18 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
         }
       }
 
-      // 1. Primary save to defined Firestore database
+      // 1. Primary save to defined Firestore database (includes compressed photo)
       const saved = await saveDispatchToFirestore(
         commonWithUpload,
         clients,
         operatorName,
         undefined,
-        existingDispatchIds
+        existingDispatchIds,
+        compressedForDb
       );
 
-      // 2. Optional mirror to Google Sheets if configured and user has Sheet write access
-      if (dispatchStorageReady && config.dispatchSpreadsheetId) {
+      // 2. Mirror to Google Sheets directly (OAuth token when Admin, or Apps Script Web App on Staff Link)
+      if (token && dispatchStorageReady && config.dispatchSpreadsheetId) {
         try {
           await submitDispatchToSheets(
             token,
@@ -522,6 +554,17 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
           );
         } catch (sheetErr) {
           console.warn('Google Sheets mirror skipped or failed:', sheetErr);
+        }
+      } else if (config.appsScriptUrl) {
+        try {
+          await syncDispatchViaAppsScript(
+            config.appsScriptUrl,
+            config,
+            'dispatch.created',
+            saved
+          );
+        } catch (appsErr) {
+          console.warn('Apps Script sheet sync skipped or failed:', appsErr);
         }
       }
 
@@ -580,7 +623,15 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
         </p>
 
         <div className="mt-6 p-4 bg-red-50/40 border border-red-200 rounded-lg inline-block min-w-[260px]">
-          <div className="text-xs text-slate-500">Generated Dispatch ID</div>
+          <div className="text-xs text-slate-500 inline-flex items-center justify-center gap-1.5">
+            {webhookResult?.ok && (
+              <Webhook
+                className="w-4 h-4 text-emerald-600 shrink-0"
+                aria-label="Webhook delivered"
+              />
+            )}
+            <span>Generated Dispatch ID</span>
+          </div>
           <div className="mt-1 text-2xl font-mono font-bold text-red-800 tabular-nums">
             {createdResult.master.dispatchId}
           </div>
@@ -589,19 +640,6 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
             {createdResult.master.vehicleNumber}
           </div>
         </div>
-
-        {webhookResult && (
-          <div
-            className={`mt-4 px-4 py-2.5 rounded-lg border text-xs inline-flex items-center gap-2 ${
-              webhookResult.ok
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-amber-50 border-amber-200 text-amber-800'
-            }`}
-          >
-            <Webhook className="w-3.5 h-3.5 shrink-0" />
-            <span>{webhookResult.message}</span>
-          </div>
-        )}
 
         <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -907,7 +945,9 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
                       <div className="flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
                         <CheckCircle2 className="w-4 h-4 shrink-0" />
                         <span className="truncate">
-                          Uploaded to Drive ({common.uploadedFileId})
+                          {common.uploadedFileId
+                            ? `Saved to database & Drive (${common.uploadedFileId})`
+                            : 'Saved to database'}
                         </span>
                       </div>
                     )}

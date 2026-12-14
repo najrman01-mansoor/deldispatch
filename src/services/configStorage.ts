@@ -44,6 +44,7 @@ export const DEFAULT_WORKSPACE_CONFIG: SheetsWorkspaceConfig = {
   n8nWebhookEnabled: true,
   n8nWebhookUrl:
     'https://finisher-pajamas-dipping.ngrok-free.dev/webhook/2f001928-9415-407e-b135-629f242d89d8',
+  appsScriptUrl: '',
 };
 
 export function loadWorkspaceConfig(): SheetsWorkspaceConfig {
@@ -100,4 +101,28 @@ export function isDispatchStorageReady(config: SheetsWorkspaceConfig): boolean {
       config.dispatchMasterSheetName &&
       config.dispatchClientsSheetName
   );
+}
+
+const OPERATOR_NAME_KEY = 'shreeji_staff_operator_name_v1';
+
+export function loadOperatorName(): string {
+  try {
+    const raw = localStorage.getItem(OPERATOR_NAME_KEY);
+    return raw && raw.trim() ? raw.trim().slice(0, 80) : 'Shreeji Staff';
+  } catch {
+    return 'Shreeji Staff';
+  }
+}
+
+export function saveOperatorName(name: string): void {
+  try {
+    const cleaned = name.trim().slice(0, 80);
+    if (cleaned) {
+      localStorage.setItem(OPERATOR_NAME_KEY, cleaned);
+    } else {
+      localStorage.removeItem(OPERATOR_NAME_KEY);
+    }
+  } catch {
+    // ignore storage quota failures
+  }
 }

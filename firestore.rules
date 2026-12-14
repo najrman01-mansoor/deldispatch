@@ -141,6 +141,40 @@ service cloud.firestore {
       data.createdAt is timestamp;
     }
 
+    function isValidConsignmentImage(data) {
+      return data.keys().hasAll([
+        'dispatchId',
+        'orgId',
+        'fileName',
+        'mimeType',
+        'dataUrl',
+        'createdByUid',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'dispatchId',
+        'orgId',
+        'fileName',
+        'mimeType',
+        'dataUrl',
+        'createdByUid',
+        'createdAt'
+      ]) &&
+      data.dispatchId is string && data.dispatchId.size() >= 12 && data.dispatchId.size() <= 32 &&
+      data.dispatchId.matches('^SHJ-[0-9]{8}-[0-9]{3}$') &&
+      data.orgId == 'SHREEJI' &&
+      data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
+      data.mimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+      data.dataUrl is string && data.dataUrl.size() >= 30 && data.dataUrl.size() <= 900000 &&
+      (
+        data.dataUrl[0:23] == 'data:image/jpeg;base64,' ||
+        data.dataUrl[0:22] == 'data:image/png;base64,' ||
+        data.dataUrl[0:23] == 'data:image/webp;base64,'
+      ) &&
+      data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+      data.createdAt is timestamp;
+    }
+
     function isValidMasterItem(data) {
       return data.keys().hasAll(['orgId', 'listType', 'primaryValue']) &&
       data.keys().hasOnly([
@@ -187,7 +221,8 @@ service cloud.firestore {
         'dispatchClientsSheetName',
         'driveFolderId',
         'n8nWebhookEnabled',
-        'n8nWebhookUrl'
+        'n8nWebhookUrl',
+        'appsScriptUrl'
       ]) &&
       data.orgId == 'SHREEJI' &&
       data.n8nWebhookEnabled is bool &&
@@ -214,11 +249,12 @@ service cloud.firestore {
       isOptString(data, 'dispatchSpreadsheetId', 128) &&
       isOptString(data, 'dispatchMasterSheetName', 120) &&
       isOptString(data, 'dispatchClientsSheetName', 120) &&
-      isOptString(data, 'driveFolderId', 128);
+      isOptString(data, 'driveFolderId', 128) &&
+      isOptString(data, 'appsScriptUrl', 512);
     }
 
     match /test/connection {
-      allow get: if isVerifiedUser();
+      allow get: if isSignedIn();
     }
 
     match /admins/{adminUid} {
@@ -227,34 +263,48 @@ service cloud.firestore {
     }
 
     match /workspace_config/{configId} {
-      allow get: if isVerifiedUser() && isValidId(configId);
+      allow get: if isSignedIn() && isValidId(configId);
       allow create, update: if isAdmin() && isValidId(configId) && isValidWorkspaceConfig(incoming());
       allow delete: if isAdmin() && isValidId(configId);
     }
 
     match /master_lists/{listId} {
-      allow get: if isVerifiedUser() && listId in ['clients', 'vehicles', 'routes', 'drivers'];
+      allow get: if isSignedIn() && listId in ['clients', 'vehicles', 'routes', 'drivers'];
       allow create, update, delete: if isAdmin() && listId in ['clients', 'vehicles', 'routes', 'drivers'];
 
       match /items/{itemId} {
-        allow get: if isVerifiedUser() && isValidId(itemId);
-        allow list: if isVerifiedUser() && resource.data.orgId == 'SHREEJI';
+        allow get: if isSignedIn() && isValidId(itemId);
+        allow list: if isSignedIn() && resource.data.orgId == 'SHREEJI';
         allow create, update: if isAdmin() && isValidId(itemId) && isValidMasterItem(incoming()) && incoming().listType == listId;
         allow delete: if isAdmin() && isValidId(itemId);
       }
     }
 
+    match /consignment_images/{dispatchId} {
+      allow get: if isSignedIn() && isValidId(dispatchId) && (isAdmin() || existing().orgId == 'SHREEJI');
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidId(dispatchId) &&
+        isValidConsignmentImage(incoming()) &&
+        incoming().dispatchId == dispatchId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/dispatches/$(dispatchId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(dispatchId);
+    }
+
     match /dispatches/{dispatchId} {
-      allow get: if isVerifiedUser() && isValidId(dispatchId) && (isAdmin() || existing().orgId == 'SHREEJI');
-      allow list: if isVerifiedUser() && resource.data.orgId == 'SHREEJI';
-      allow create: if isVerifiedUser() &&
+      allow get: if isSignedIn() && isValidId(dispatchId) && (isAdmin() || existing().orgId == 'SHREEJI');
+      allow list: if isSignedIn() && resource.data.orgId == 'SHREEJI';
+      allow create: if isSignedIn() &&
         isValidId(dispatchId) &&
         isValidDispatch(incoming()) &&
         incoming().dispatchId == dispatchId &&
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time;
 
-      allow update: if isVerifiedUser() &&
+      allow update: if isSignedIn() &&
         isValidId(dispatchId) &&
         isValidDispatch(incoming()) &&
         incoming().dispatchId == existing().dispatchId &&
@@ -277,16 +327,26 @@ service cloud.firestore {
               'updatedByName',
               'auditLog'
             ])
+          ) ||
+          (
+            existing().orgId == 'SHREEJI' &&
+            existing().status != 'Cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'updatedAt',
+              'updatedByName',
+              'auditLog'
+            ])
           )
         );
 
       allow delete: if isAdmin() && isValidId(dispatchId);
 
       match /clients/{clientEntryId} {
-        allow get: if isVerifiedUser() && isValidId(dispatchId) && isValidId(clientEntryId) &&
+        allow get: if isSignedIn() && isValidId(dispatchId) && isValidId(clientEntryId) &&
           (isAdmin() || get(/databases/$(database)/documents/dispatches/$(dispatchId)).data.orgId == 'SHREEJI');
-        allow list: if isVerifiedUser() && isValidId(dispatchId) && resource.data.orgId == 'SHREEJI';
-        allow create: if isVerifiedUser() &&
+        allow list: if isSignedIn() && isValidId(dispatchId) && resource.data.orgId == 'SHREEJI';
+        allow create: if isSignedIn() &&
           isValidId(dispatchId) &&
           isValidId(clientEntryId) &&
           isValidDispatchClient(incoming()) &&
@@ -296,7 +356,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           existsAfter(/databases/$(database)/documents/dispatches/$(dispatchId));
 
-        allow update: if isVerifiedUser() &&
+        allow update: if isSignedIn() &&
           isValidId(dispatchId) &&
           isValidId(clientEntryId) &&
           isValidDispatchClient(incoming()) &&
