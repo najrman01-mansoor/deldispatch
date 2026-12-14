@@ -827,7 +827,9 @@ export default function App() {
                 onSaveConfig={handleSaveConfig}
                 onReloadMaster={() => refreshMasterData(undefined, undefined, true)}
                 onReloadDispatches={() => refreshDispatches()}
-                onConnectWorkspace={handleSwitchSheetsAccount}
+                onConnectWorkspace={
+                  token ? handleSwitchSheetsAccount : handleConnectWorkspace
+                }
               />
             ) : (
               <div className="max-w-md mx-auto bg-white border border-red-200 rounded-2xl p-6 space-y-4 text-center">

@@ -32,14 +32,26 @@ export async function triggerN8nWebhook(
       body: JSON.stringify({ webhookUrl: url, payload }),
     });
 
-    const body = (await res.json()) as {
+    const rawText = await res.text();
+    let body: {
       ok?: boolean;
       status?: number;
       statusText?: string;
       message?: string;
-    };
+    } | null = null;
 
-    if (body.ok) {
+    try {
+      body = JSON.parse(rawText) as {
+        ok?: boolean;
+        status?: number;
+        statusText?: string;
+        message?: string;
+      };
+    } catch {
+      body = null;
+    }
+
+    if (body && body.ok) {
       return {
         ok: true,
         status: body.status || 200,
@@ -47,12 +59,38 @@ export async function triggerN8nWebhook(
       };
     }
 
+    if (body) {
+      return {
+        ok: false,
+        status: body.status || res.status,
+        message:
+          body.message ||
+          `n8n webhook returned HTTP ${body.status || res.status} ${body.statusText || ''}`.trim(),
+      };
+    }
+
+    // Fallback if static host didn't serve /api/webhook/n8n JSON (e.g. 404/rewrite HTML)
+    const directRes = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'ngrok-skip-browser-warning': 'true',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (directRes.ok) {
+      return {
+        ok: true,
+        status: directRes.status || 200,
+        message: `n8n webhook delivered (HTTP ${directRes.status || 200})`,
+      };
+    }
+
     return {
       ok: false,
-      status: body.status || res.status,
-      message:
-        body.message ||
-        `n8n webhook returned HTTP ${body.status || res.status} ${body.statusText || ''}`.trim(),
+      status: directRes.status || res.status,
+      message: `n8n webhook returned HTTP ${directRes.status || res.status} ${directRes.statusText || ''}`.trim(),
     };
   } catch (err) {
     return {
@@ -116,35 +154,47 @@ export async function syncDispatchViaAppsScript(
       ])
     : [];
 
+  const scriptPayload = {
+    event,
+    timestamp: getIstIsoString(),
+    spreadsheetId: config.dispatchSpreadsheetId || '',
+    dispatchMasterSheetName:
+      config.dispatchMasterSheetName || 'DISPATCH_MASTER',
+    dispatchClientsSheetName:
+      config.dispatchClientsSheetName || 'DISPATCH_CLIENTS',
+    dispatchId: dispatch?.master.dispatchId || '',
+    masterRow,
+    clientRows,
+    dispatch,
+  };
+
   try {
     const res = await fetch('/api/sheets/apps-script', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         appsScriptUrl: url,
-        payload: {
-          event,
-          timestamp: getIstIsoString(),
-          spreadsheetId: config.dispatchSpreadsheetId || '',
-          dispatchMasterSheetName:
-            config.dispatchMasterSheetName || 'DISPATCH_MASTER',
-          dispatchClientsSheetName:
-            config.dispatchClientsSheetName || 'DISPATCH_CLIENTS',
-          dispatchId: dispatch?.master.dispatchId || '',
-          masterRow,
-          clientRows,
-          dispatch,
-        },
+        payload: scriptPayload,
       }),
     });
 
-    const body = (await res.json()) as {
+    const rawText = await res.text();
+    let body: {
       ok?: boolean;
       status?: number;
       message?: string;
-    };
+    } | null = null;
+    try {
+      body = JSON.parse(rawText) as {
+        ok?: boolean;
+        status?: number;
+        message?: string;
+      };
+    } catch {
+      body = null;
+    }
 
-    if (body.ok) {
+    if (body && body.ok) {
       return {
         ok: true,
         status: body.status || 200,
@@ -152,11 +202,26 @@ export async function syncDispatchViaAppsScript(
       };
     }
 
+    if (body) {
+      return {
+        ok: false,
+        status: body.status || res.status,
+        message: body.message || 'Google Apps Script returned an error.',
+      };
+    }
+
+    // Fallback when /api/sheets/apps-script is not deployed on static host
+    await fetch(url, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(scriptPayload),
+    });
+
     return {
-      ok: false,
-      status: body.status || res.status,
-      message:
-        body.message || 'Google Apps Script returned an error.',
+      ok: true,
+      status: 200,
+      message: 'Sync request sent directly to Google Apps Script.',
     };
   } catch (err) {
     return {

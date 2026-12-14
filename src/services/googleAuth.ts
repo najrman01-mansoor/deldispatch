@@ -212,12 +212,14 @@ export const switchSheetsGoogleAccount = async (): Promise<string> => {
         resolve(resp.access_token);
       },
       error_callback: (err) => {
+        const origin =
+          typeof window !== 'undefined' ? window.location.origin : 'this domain';
         reject(
           new Error(
             err?.message ||
               (err?.type === 'popup_closed'
-                ? 'Account selection popup was closed before completing.'
-                : 'Google account popup failed. Please allow pop-ups and try again.')
+                ? `Sign-in popup closed or blocked (if Google showed Error 400: origin_mismatch, add ${origin} under Authorized JavaScript origins in Google Cloud OAuth Credentials).`
+                : `Google account popup failed. Ensure ${origin} is registered in Google Cloud OAuth Authorized JavaScript origins and allow pop-ups.`)
           )
         );
       },
