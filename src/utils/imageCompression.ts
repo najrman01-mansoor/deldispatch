@@ -4,7 +4,7 @@ export interface CompressedImageResult {
   fileName: string;
 }
 
-const MAX_DIMENSION = 1280;
+const MAX_DIMENSION = 1600;
 const MAX_DATA_URL_LENGTH = 760000;
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -27,7 +27,7 @@ export async function compressImageToDataUrl(
     const srcH = img.naturalHeight || img.height || 600;
 
     let scale = Math.min(1, MAX_DIMENSION / Math.max(srcW, srcH));
-    const qualities = [0.8, 0.68, 0.54, 0.4];
+    const qualities = [0.9, 0.82, 0.7, 0.56, 0.42];
 
     for (let scaleAttempt = 0; scaleAttempt < 3; scaleAttempt++) {
       const width = Math.max(1, Math.round(srcW * scale));

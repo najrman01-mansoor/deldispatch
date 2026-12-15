@@ -1,9 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
-  ImagePlus,
   Loader2,
+  MapPin,
+  Paperclip,
   Plus,
   RefreshCw,
   Send,
@@ -35,7 +37,11 @@ import {
   triggerN8nWebhook,
   WebhookTriggerResult,
 } from '../services/webhookService';
-import { getIstDateInputValue } from '../utils/istTime';
+import { getIstDateInputValue, getIstIsoString } from '../utils/istTime';
+import {
+  resolveDeviceLocationLabel,
+  stampConsignmentPhoto,
+} from '../utils/photoWatermark';
 
 interface NewDispatchViewProps {
   token: string | null;
@@ -53,8 +59,10 @@ const ACCEPTED_MIME_TYPES = new Set([
   'image/jpg',
   'image/png',
   'image/webp',
+  'image/heic',
+  'image/heif',
 ]);
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB raw camera capture
 
 function getTodayIso(): string {
   return getIstDateInputValue();
@@ -102,7 +110,9 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
   onViewDispatchDetail,
 }) => {
   const submittingLockRef = useRef(false);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const locationPromiseRef = useRef<Promise<string> | null>(null);
 
   const [common, setCommon] = useState<CommonDispatchDraft>(() =>
     createEmptyCommonDraft()
@@ -119,6 +129,10 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
   >({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isPreparingPhoto, setIsPreparingPhoto] = useState(false);
+  const [photoLocationLabel, setPhotoLocationLabel] = useState<string | null>(
+    null
+  );
   const [createdResult, setCreatedResult] =
     useState<DispatchWithClients | null>(null);
   const [webhookResult, setWebhookResult] =
@@ -196,16 +210,36 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
     setCommonErrors((prev) => ({ ...prev, vehicleNumber: undefined }));
   };
 
-  const handleCommonImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const prefetchLocation = () => {
+    locationPromiseRef.current = resolveDeviceLocationLabel();
+  };
+
+  const handleOpenCamera = () => {
+    prefetchLocation();
+    cameraInputRef.current?.click();
+  };
+
+  const handleOpenAttachment = () => {
+    prefetchLocation();
+    fileInputRef.current?.click();
+  };
+
+  const handleCommonImageChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    if (!ACCEPTED_MIME_TYPES.has(file.type.toLowerCase())) {
+    const mime = file.type.toLowerCase();
+    const looksLikeImage =
+      !mime || mime.startsWith('image/') || ACCEPTED_MIME_TYPES.has(mime);
+    if (!looksLikeImage) {
       setCommon((prev) => ({
         ...prev,
         uploadStatus: 'error',
-        uploadError: 'Unsupported format. Please select JPG, JPEG, PNG, or WEBP.',
+        uploadError:
+          'Unsupported format. Please capture a photo or choose JPG, JPEG, PNG, or WEBP.',
       }));
       return;
     }
@@ -213,32 +247,69 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
       setCommon((prev) => ({
         ...prev,
         uploadStatus: 'error',
-        uploadError: 'Image exceeds 10 MB limit. Please compress or pick a smaller image.',
+        uploadError:
+          'Image exceeds 25 MB limit. Please capture or choose a smaller image.',
       }));
       return;
     }
 
-    if (common.imagePreviewUrl) {
-      URL.revokeObjectURL(common.imagePreviewUrl);
-    }
-    const previewUrl = URL.createObjectURL(file);
-    setCommon((prev) => ({
-      ...prev,
-      imageFile: file,
-      imagePreviewUrl: previewUrl,
-      uploadProgress: 0,
-      uploadStatus: 'idle',
-      uploadError: undefined,
-      uploadedFileId: undefined,
-      uploadedFileUrl: undefined,
-    }));
+    setIsPreparingPhoto(true);
     setCommonErrors((prev) => ({ ...prev, imageFile: undefined }));
+
+    try {
+      const locationText = await (
+        locationPromiseRef.current || resolveDeviceLocationLabel()
+      );
+      locationPromiseRef.current = null;
+
+      const capturedAtIso = getIstIsoString();
+      const stampedFile = await stampConsignmentPhoto(file, {
+        dispatchDate: common.dispatchDate,
+        capturedAtIso,
+        locationText,
+      });
+
+      if (common.imagePreviewUrl) {
+        URL.revokeObjectURL(common.imagePreviewUrl);
+      }
+      const previewUrl = URL.createObjectURL(stampedFile);
+      setPhotoLocationLabel(locationText);
+      setCommon((prev) => ({
+        ...prev,
+        imageFile: stampedFile,
+        imagePreviewUrl: previewUrl,
+        uploadProgress: 0,
+        uploadStatus: 'idle',
+        uploadError: undefined,
+        uploadedFileId: undefined,
+        uploadedFileUrl: undefined,
+      }));
+    } catch {
+      if (common.imagePreviewUrl) {
+        URL.revokeObjectURL(common.imagePreviewUrl);
+      }
+      const previewUrl = URL.createObjectURL(file);
+      setPhotoLocationLabel(null);
+      setCommon((prev) => ({
+        ...prev,
+        imageFile: file,
+        imagePreviewUrl: previewUrl,
+        uploadProgress: 0,
+        uploadStatus: 'idle',
+        uploadError: undefined,
+        uploadedFileId: undefined,
+        uploadedFileUrl: undefined,
+      }));
+    } finally {
+      setIsPreparingPhoto(false);
+    }
   };
 
   const handleRemoveCommonImage = () => {
     if (common.imagePreviewUrl) {
       URL.revokeObjectURL(common.imagePreviewUrl);
     }
+    setPhotoLocationLabel(null);
     setCommon((prev) => ({
       ...prev,
       imageFile: null,
@@ -598,6 +669,7 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
     if (common.imagePreviewUrl) {
       URL.revokeObjectURL(common.imagePreviewUrl);
     }
+    setPhotoLocationLabel(null);
     setCommon(createEmptyCommonDraft());
     setClients([createEmptyClientDraft()]);
     setCommonErrors({});
@@ -873,6 +945,14 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
             </span>
 
             <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={handleCommonImageChange}
+              className="hidden"
+            />
+            <input
               ref={fileInputRef}
               type="file"
               accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
@@ -881,31 +961,51 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
             />
 
             {!common.imagePreviewUrl ? (
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => fileInputRef.current?.click()}
-                className={`w-full py-6 border-2 border-dashed rounded-xl flex flex-col sm:flex-row items-center justify-center gap-3 px-4 text-center sm:text-left transition-colors ${
-                  commonErrors.imageFile || common.uploadStatus === 'error'
-                    ? 'border-red-800 bg-red-50/60 hover:bg-red-50'
-                    : 'border-red-800/35 bg-red-50/20 hover:bg-red-50/60 hover:border-red-800'
-                } disabled:opacity-60`}
-              >
-                <div className="w-11 h-11 rounded-full bg-red-800 text-white flex items-center justify-center shrink-0">
-                  <ImagePlus className="w-5 h-5" />
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={isSubmitting || isPreparingPhoto}
+                  onClick={handleOpenCamera}
+                  className={`w-full py-6 border-2 border-dashed rounded-xl flex flex-col sm:flex-row items-center justify-center gap-3 px-4 text-center sm:text-left transition-colors ${
+                    commonErrors.imageFile || common.uploadStatus === 'error'
+                      ? 'border-red-800 bg-red-50/60 hover:bg-red-50'
+                      : 'border-red-800/35 bg-red-50/20 hover:bg-red-50/60 hover:border-red-800'
+                  } disabled:opacity-60`}
+                >
+                  <div className="w-11 h-11 rounded-full bg-red-800 text-white flex items-center justify-center shrink-0">
+                    {isPreparingPhoto ? (
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <Camera className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-red-900">
+                      {isPreparingPhoto
+                        ? 'Stamping Date, Timestamp & Location...'
+                        : 'Attach / Capture Consignment Photo'}
+                    </p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Opens phone camera · Captures high-quality photo stamped with pick date, IST timestamp & GPS location
+                    </p>
+                  </div>
+                </button>
+
+                <div className="flex justify-center sm:justify-start">
+                  <button
+                    type="button"
+                    disabled={isSubmitting || isPreparingPhoto}
+                    onClick={handleOpenAttachment}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-red-800 hover:text-red-950 underline underline-offset-2 disabled:opacity-50"
+                  >
+                    <Paperclip className="w-3.5 h-3.5" />
+                    <span>Or attach photo from gallery / files</span>
+                  </button>
                 </div>
-                <div>
-                  <p className="text-sm font-semibold text-red-900">
-                    Upload Consignment Picture
-                  </p>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Tap to capture photo or choose image · JPG, JPEG, PNG or WEBP · Max 10 MB
-                  </p>
-                </div>
-              </button>
+              </div>
             ) : (
               <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50 flex flex-col sm:flex-row">
-                <div className="sm:w-64 h-44 sm:h-40 bg-slate-100 shrink-0">
+                <div className="sm:w-64 h-44 sm:h-44 bg-slate-100 shrink-0">
                   <img
                     src={common.imagePreviewUrl}
                     alt="Dispatch consignment preview"
@@ -922,6 +1022,15 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
                         </span>
                         <span className="shrink-0 font-mono tabular-nums text-slate-500">
                           {formatFileSize(common.imageFile.size)}
+                        </span>
+                      </div>
+                    )}
+
+                    {photoLocationLabel && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-slate-600">
+                        <MapPin className="w-3.5 h-3.5 text-red-800 shrink-0 mt-0.5" />
+                        <span>
+                          Stamped with Pick Date ({common.dispatchDate}), IST Timestamp & {photoLocationLabel}
                         </span>
                       </div>
                     )}
@@ -960,24 +1069,35 @@ export const NewDispatchView: React.FC<NewDispatchViewProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2.5 max-w-xs">
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2.5 max-w-xs">
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isPreparingPhoto}
+                        onClick={handleOpenCamera}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retake (Camera)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSubmitting || isPreparingPhoto}
+                        onClick={handleRemoveCommonImage}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Remove
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      disabled={isSubmitting}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-red-800 hover:bg-red-900 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+                      disabled={isSubmitting || isPreparingPhoto}
+                      onClick={handleOpenAttachment}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-red-800 hover:text-red-950 underline underline-offset-2 disabled:opacity-50"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Replace
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={handleRemoveCommonImage}
-                      className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-red-900 hover:bg-red-950 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Remove
+                      <Paperclip className="w-3 h-3" />
+                      <span>Or attach another file</span>
                     </button>
                   </div>
                 </div>
